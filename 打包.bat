@@ -4,11 +4,11 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 :: ============================================================
-::  开发者工具 — 一键打包 Vel'Koz V1.21.3
-::  生成 Vel'Koz_V1.21.3.zip 发布包
+::  开发者工具 — 一键打包 Vel'Koz V1.26.0
+::  生成 Vel'Koz_V1.26.0.zip 发布包
 :: ============================================================
 
-set "VERSION=1.21.3"
+set "VERSION=1.26.0"
 set "OUTPUT_NAME=Vel'Koz_V%VERSION%"
 set "STAGE_DIR=_package_staging"
 
@@ -42,22 +42,31 @@ copy /y "disk_io.py" "%TARGET%\" >nul
 copy /y "utils.py" "%TARGET%\" >nul
 copy /y "export_utils.py" "%TARGET%\" >nul
 copy /y "easter_eggs.py" "%TARGET%\" >nul
+copy /y "batch_mixin.py" "%TARGET%\" >nul
+copy /y "ledger.py" "%TARGET%\" >nul
+copy /y "image_cache.py" "%TARGET%\" >nul
+copy /y "search_service.py" "%TARGET%\" >nul
+copy /y "excel_importer.py" "%TARGET%\" >nul
 
 :: viewer 包（ImageDock 悬浮窗，进程内托管）
 xcopy /y /e /i "viewer" "%TARGET%\viewer" >nul
+:: 独立图片查看器（截图/原图）
+xcopy /y /e /i "image_viewer" "%TARGET%\image_viewer" >nul
 
 :: 配置文件
 copy /y "categories_config.json" "%TARGET%\" >nul
 copy /y "scan_rules.json" "%TARGET%\" >nul
 xcopy /y /e /i "config" "%TARGET%\config" >nul
+:: 本地索引/机器配置不进入发布包
+if exist "%TARGET%\config\ledger.db" del /q "%TARGET%\config\ledger.db"
+if exist "%TARGET%\config\ledger.db-journal" del /q "%TARGET%\config\ledger.db-journal"
+if exist "%TARGET%\config\ledger.db-wal" del /q "%TARGET%\config\ledger.db-wal"
+if exist "%TARGET%\config\ledger.db-shm" del /q "%TARGET%\config\ledger.db-shm"
 
 :: 启动脚本
 copy /y "启动.bat" "%TARGET%\" >nul
 copy /y "setup_embedded_python.bat" "%TARGET%\" >nul
 copy /y "requirements.txt" "%TARGET%\" >nul
-
-:: 文档
-copy /y "用户操作手册_v1.3.0.html" "%TARGET%\" >nul
 
 :: 内嵌 Python 环境
 echo [3/4] 复制内嵌 Python 环境...

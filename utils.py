@@ -18,7 +18,7 @@ else:
 
 # === ⚙️ 常量 ===
 APP_NAME = "审视之眼pro"
-APP_VERSION = "1.24.9"
+APP_VERSION = "1.26.0"
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
 PRELOAD_AHEAD = 5
@@ -214,6 +214,7 @@ def get_pattern_digit_length(folder_pattern):
         total += int(count)
     return total
 
+# 旧版扁平分类（仅用于迁移与兼容）
 DEFAULT_CATEGORIES = {
     "L1": ["空间编辑", "人物/物体一致性"],
     "L2": {
@@ -221,6 +222,16 @@ DEFAULT_CATEGORIES = {
         "人物/物体一致性": ["人物一致性", "物体一致性"]
     }
 }
+
+# 1.26.0 起：每个项目一套多级类目树。
+# 结构：{ "一级类目": { "二级类目": { "三级类目": {} } } }，空 dict 表示叶子。
+DEFAULT_CATEGORY_TREE = {
+    "空间编辑": {"位置改变": {}, "位置推理": {}, "位置标注": {}},
+    "人物/物体一致性": {"人物一致性": {}, "物体一致性": {}},
+}
+
+CATEGORY_CONFIG_VERSION = 2
+CATEGORY_LEVEL_LABELS = ("一级类目", "二级类目", "三级类目", "四级类目", "五级类目", "六级类目")
 
 
 # === 🖼️ 图片处理 ===
@@ -327,22 +338,119 @@ def resize_image_for_display(img):
 
 
 # === 📋 配置读写 ===
+def _normalize_category_tree(node):
+    """把任意嵌套 dict 归一化为 {名称: 子树}；忽略空名称。"""
+    if not isinstance(node, dict):
+        return {}
+    out = {}
+    for key, value in node.items():
+        name = str(key).strip()
+        if not name:
+            continue
+        out[name] = _normalize_category_tree(value)
+    return out
+
+
+def legacy_to_category_tree(config):
+    """旧版 L1/L2 配置 → 多级树。"""
+    l1_list = list((config or {}).get("L1") or [])
+    l2_map = (config or {}).get("L2") or {}
+    tree = {}
+    for l1 in l1_list:
+        children = l2_map.get(l1) or []
+        tree[l1] = {str(child): {} for child in children}
+    return tree
+
+
+def normalize_categories_config(config):
+    """统一成 1.26.0 的 v2 结构：
+    {"version": 2, "projects": {"人物景": {"tree": {...}}, ...}}
+    """
+    if isinstance(config, dict) and config.get("version") == CATEGORY_CONFIG_VERSION \
+            and isinstance(config.get("projects"), dict):
+        projects = {}
+        for name, value in config["projects"].items():
+            name = str(name).strip()
+            if not name:
+                continue
+            tree = value.get("tree") if isinstance(value, dict) else value
+            projects[name] = {"tree": _normalize_category_tree(tree or {})}
+        return {"version": CATEGORY_CONFIG_VERSION, "projects": projects}
+
+    # 旧版：迁移成默认项目的树，其他项目在首次使用时自动继承
+    tree = legacy_to_category_tree(config)
+    if not tree:
+        tree = dict(DEFAULT_CATEGORY_TREE)
+    return {
+        "version": CATEGORY_CONFIG_VERSION,
+        "projects": {"_默认": {"tree": _normalize_category_tree(tree)}},
+    }
+
+
+def get_project_tree(config, project):
+    """取某项目的类目树；项目未配置时回退到 _默认 / 第一个项目。"""
+    if not isinstance(config, dict):
+        return {}
+    projects = config.get("projects") or {}
+    entry = projects.get(project) or projects.get("_默认")
+    if entry is None and projects:
+        entry = next(iter(projects.values()))
+    tree = (entry or {}).get("tree") if isinstance(entry, dict) else entry
+    return tree or {}
+
+
+def set_project_tree(config, project, tree):
+    """写入某项目的类目树（原地修改并返回 config）。"""
+    if not isinstance(config, dict):
+        config = {"version": CATEGORY_CONFIG_VERSION, "projects": {}}
+    config["version"] = CATEGORY_CONFIG_VERSION
+    config.setdefault("projects", {})[project] = {"tree": _normalize_category_tree(tree)}
+    return config
+
+
+def iter_category_leaves(tree, prefix=None):
+    """遍历所有叶子路径，返回 [[一级, 二级, ...], ...]。"""
+    prefix = list(prefix or [])
+    leaves = []
+    if not tree:
+        if prefix:
+            leaves.append(prefix)
+        return leaves
+    for name, children in tree.items():
+        if children:
+            leaves.extend(iter_category_leaves(children, prefix + [name]))
+        else:
+            leaves.append(prefix + [name])
+    return leaves
+
+
+def category_depth(tree):
+    """类目树最大深度（叶子层数）。"""
+    if not tree:
+        return 0
+    return 1 + max(category_depth(children) for children in tree.values())
+
+
+def category_path_text(path):
+    return " / ".join(p for p in (path or []) if p)
+
+
 def get_config_path():
     return os.path.join(BASE_DIR, CONFIG_FILENAME)
 
 
 def load_categories_config():
     config_path = get_config_path()
+    raw = None
     if os.path.exists(config_path):
         try:
             with open(config_path, 'r', encoding='utf-8') as f:
-                config = json.load(f)
-                if "L1" in config and "L2" in config:
-                    return config
+                raw = json.load(f)
         except Exception:
             logging.warning("分类配置文件损坏，回退到默认配置: %s", config_path)
-    config = DEFAULT_CATEGORIES.copy()
-    save_categories_config(config)
+    config = normalize_categories_config(raw)
+    if raw != config:
+        save_categories_config(config)
     return config
 
 

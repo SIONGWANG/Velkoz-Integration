@@ -10,7 +10,7 @@ import hashlib
 import pandas as pd
 
 from utils import (
-    BASE_DIR, DEFAULT_CATEGORIES,
+    BASE_DIR,
     _load_and_rotate,
 )
 from export_utils import get_missing_ids as _export_get_missing_ids
@@ -222,9 +222,18 @@ class DataMixin:
         found_record = self._get_record_by_id(current_id)
 
         if found_record is not None:
-            l1_list = st.session_state.categories_config.get('L1', DEFAULT_CATEGORIES['L1'])
-            st.session_state.sticky_l1 = found_record['一级'] if pd.notna(found_record['一级']) else (l1_list[0] if l1_list else "")
-            st.session_state.sticky_l2 = found_record['二级'] if pd.notna(found_record['二级']) else None
+            cat_path = []
+            for col in ("一级", "二级", "三级", "四级", "五级", "六级"):
+                if col in found_record.index and pd.notna(found_record[col]):
+                    val = str(found_record[col]).strip()
+                    if val and val.lower() != "nan":
+                        cat_path.append(val)
+            if not cat_path and "类目路径" in found_record.index and pd.notna(found_record["类目路径"]):
+                cat_path = [x.strip() for x in str(found_record["类目路径"]).split("/") if x.strip()]
+            project = st.session_state.get("current_project") or ""
+            st.session_state.setdefault("sticky_category_paths", {})[project] = cat_path
+            st.session_state.sticky_l1 = cat_path[0] if cat_path else ""
+            st.session_state.sticky_l2 = cat_path[1] if len(cat_path) > 1 else None
             st.session_state['status_pills'] = found_record['结果'] if pd.notna(found_record['结果']) else None
             st.session_state[f"feedback_{current_id}"] = found_record.get('备注', found_record.get('错误反馈', '')) if pd.notna(found_record.get('备注', found_record.get('错误反馈', ''))) else ""
 
@@ -384,6 +393,12 @@ class DataMixin:
 
     # ── CSV 路径 ──
 
+    def _active_verifier(self):
+        """当前验收员：优先使用独立字段，旧配置回退到操作员名称。"""
+        return (st.session_state.get('verifier_name')
+                or st.session_state.get('operator_name')
+                or '').strip()
+
     def _get_active_csv_path(self):
         return self.get_csv_filename()
 
@@ -509,7 +524,7 @@ class DataMixin:
     def get_output_prefix(self):
         """获取输出文件名前缀：{标签}_{操作员}_{日期}"""
         task_type = st.session_state.get('task_type', '新标')
-        operator = st.session_state.get('operator_name', '').strip()
+        operator = self._active_verifier()
         date_str = datetime.datetime.now().strftime("%Y%m%d")
         return f"{task_type}_{operator}_{date_str}"
 
@@ -567,10 +582,30 @@ class DataMixin:
                 return cand
         return None
 
+    def _batch_record_csvs(self):
+        """当前批次下所有验收记录 CSV（递归 `_质检记录`），按修改时间倒序。"""
+        raw_path = st.session_state.get('root_path', '') or ''
+        rec_root = os.path.join(raw_path, "_质检记录")
+        if not raw_path or not os.path.isdir(rec_root):
+            return []
+        found = []
+        for dirpath, _dirnames, filenames in os.walk(rec_root):
+            for fn in filenames:
+                if fn.endswith("_验收记录.csv"):
+                    p = os.path.join(dirpath, fn)
+                    try:
+                        found.append((os.path.getmtime(p), p))
+                    except OSError:
+                        found.append((0, p))
+        found.sort(reverse=True)
+        return [p for _m, p in found]
+
     def _scan_existing_csvs(self):
         """扫描当前操作员目录下所有历史验收记录 CSV，按日期倒序返回路径列表"""
+        if st.session_state.get('current_batch_id'):
+            return self._batch_record_csvs()
         raw_path = st.session_state.get('root_path', '') or BASE_DIR
-        operator = st.session_state.get('operator_name', '').strip()
+        operator = self._active_verifier()
         if operator:
             csv_dir = os.path.join(raw_path, "_质检记录", operator)
         else:
@@ -597,8 +632,20 @@ class DataMixin:
         if selected and os.path.isfile(selected):
             return selected
         raw_path = st.session_state.get('root_path', '') or BASE_DIR
-        operator = st.session_state.get('operator_name', '').strip()
+        operator = self._active_verifier()
         prefix = self.get_output_prefix()
+
+        # 批次验收：优先沿用该批次里同一验收员的历史 CSV（可能位于旧版带批次名的目录）
+        if st.session_state.get('current_batch_id'):
+            batch_csvs = self._batch_record_csvs()
+            if batch_csvs:
+                if operator:
+                    matched = [p for p in batch_csvs if operator in p]
+                    if matched:
+                        return matched[0]
+                else:
+                    return batch_csvs[0]
+
         if operator:
             csv_dir = os.path.join(raw_path, "_质检记录", operator)
         else:
@@ -615,7 +662,7 @@ class DataMixin:
         """在 csv_dir 中查找与当前任务类型、操作员匹配的最近一份历史 CSV。"""
         try:
             task_type = st.session_state.get('task_type', '新标')
-            operator = st.session_state.get('operator_name', '').strip()
+            operator = self._active_verifier()
             prefix_head = task_type
             if operator:
                 prefix_head = f"{task_type}_{operator}_"
@@ -632,7 +679,7 @@ class DataMixin:
 
     # ── 保存 ──
 
-    def save_to_disk(self, group, l1, l2, status, content_zh, content_en, feedback, image_list):
+    def save_to_disk(self, group, category_path, status, content_zh, content_en, feedback, image_list):
         csv_file = self.get_csv_filename()
         os.makedirs(os.path.dirname(csv_file), exist_ok=True)
 
@@ -672,11 +719,19 @@ class DataMixin:
         current_tags = st.session_state.selected_tags.get(str(group['id']), [])
         tags_str = "; ".join(current_tags) if current_tags else ""
 
+        category_path = [str(x).strip() for x in (category_path or []) if str(x).strip()]
+        level_columns = ["一级", "二级", "三级", "四级", "五级", "六级"]
+        verifier = self._active_verifier()
+
         record = {
             "姓名": group.get('user_name', '未知'),
             "图片ID": str(group['id']),
-            "一级": l1 if l1 else "",
-            "二级": l2 if l2 else "",
+            "验收员": verifier,
+            "一级": category_path[0] if len(category_path) > 0 else "",
+            "二级": category_path[1] if len(category_path) > 1 else "",
+            "三级": category_path[2] if len(category_path) > 2 else "",
+            "四级": category_path[3] if len(category_path) > 3 else "",
+            "类目路径": " / ".join(category_path),
             "结果": status,
             "备注": feedback if feedback else "",
             "标签": tags_str,
@@ -684,6 +739,10 @@ class DataMixin:
             "质检时间": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "路径": group['root']
         }
+        # 超过四级的类目继续追加列，避免信息丢失
+        for i in range(4, len(category_path)):
+            col = f"{i + 1}级"
+            record[col] = category_path[i]
 
         try:
             target_id = str(group['id']).strip()
@@ -698,6 +757,9 @@ class DataMixin:
                         df = df[~_dup_mask].reset_index(drop=True)
                 mask = df['图片ID'] == target_id
                 if mask.any():
+                    for key in record:
+                        if key not in df.columns:
+                            df[key] = ""
                     for key, value in record.items(): df.loc[mask, key] = str(value)
                     dup_mask = (df['图片ID'] == target_id)
                     if dup_mask.sum() > 1:
@@ -737,6 +799,13 @@ class DataMixin:
         st.session_state.pop(cache_key, None)
         lookup_key = f"_df_lookup_{csv_file}"
         st.session_state.pop(lookup_key, None)
+
+        # 同步更新本地批次台账（失败不影响验收结果）
+        try:
+            import ledger
+            ledger.refresh_batch_records(self.get_data_root())
+        except Exception:
+            logging.debug("批次台账刷新失败", exc_info=True)
 
         if failed_screenshots:
             return True, f"⚠️ 记录已保存，但第 {', '.join(map(str, failed_screenshots)) } 张截图保存失败"

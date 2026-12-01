@@ -1,0 +1,496 @@
+# batch_mixin.py — 1.26.0 批次任务台 / 编号查询 / 验收统计 / 项目设置
+import os
+import datetime
+
+import pandas as pd
+import streamlit as st
+
+import ledger
+from utils import (
+    APP_VERSION, IMAGE_EXTENSIONS,
+    get_project_tree, set_project_tree, save_categories_config,
+    iter_category_leaves,
+)
+
+STATUS_ICON = {"未验收": "⚪", "初验中": "🟡", "已验收": "🟢"}
+
+
+def _fmt_time(ts):
+    try:
+        return datetime.datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return ""
+
+
+def _list_images(folder, limit=4):
+    try:
+        names = [f for f in os.listdir(folder)
+                 if f.lower().endswith(IMAGE_EXTENSIONS) and os.path.isfile(os.path.join(folder, f))]
+    except OSError:
+        return []
+    names.sort()
+    return [os.path.join(folder, n) for n in names[:limit]]
+
+
+class BatchMixin:
+    """批次台与数据查询界面。"""
+
+    # ── 顶部导航 ──
+    def render_top_nav(self):
+        page = st.session_state.get("page", "batches")
+        c0, c1, c2, c3, c4 = st.columns([2.4, 1.1, 1.1, 1.1, 1.1])
+        with c0:
+            st.markdown(f"**{APP_VERSION}** · 审视之眼pro")
+        nav = [
+            ("📦 批次台", "batches"),
+            ("🔍 编号查询", "query"),
+            ("📊 验收统计", "stats"),
+            ("⚙️ 设置", "settings"),
+        ]
+        for col, (label, key) in zip((c1, c2, c3, c4), nav):
+            with col:
+                if st.button(label, use_container_width=True,
+                             type="primary" if page == key else "secondary",
+                             key=f"nav_{key}"):
+                    self._goto_page(key)
+        if page in ("accept", "batch_detail"):
+            batch_name = st.session_state.get("current_batch_name", "")
+            left, right = st.columns([1, 5])
+            with left:
+                if st.button("← 返回批次台", use_container_width=True, key="nav_back"):
+                    self._goto_page("batches")
+            with right:
+                if batch_name:
+                    st.caption(f"当前批次：**{batch_name}**")
+        st.divider()
+
+    def _goto_page(self, page):
+        st.session_state.page = page
+        if page in ("batches", "query", "stats", "settings"):
+            st.session_state.current_id = None
+            st.session_state.data_groups = []
+            st.session_state.current_batch_id = None
+            st.session_state.current_batch_name = ""
+        st.rerun()
+
+    # ── 批次任务台 ──
+    def render_batch_home(self):
+        st.markdown("## 📦 批次任务台")
+        config = ledger.load_projects_config()
+        projects = [p["name"] for p in ledger.enabled_projects(config)]
+        if not projects:
+            st.warning("还没有启用任何项目，请到「设置」里添加项目。")
+            return
+
+        # 启动提示：只提示，不自动导入
+        self._render_startup_notice()
+
+        top = st.columns([1.4, 1.4, 1.4, 1.2])
+        with top[0]:
+            project = st.selectbox("项目", projects, key="batch_project")
+        with top[1]:
+            side_label = st.selectbox("数据侧", ["全部", "02-待验收", "03-申请终验"], key="batch_side")
+            side = {"全部": None, "02-待验收": "02", "03-申请终验": "03"}[side_label]
+        with top[2]:
+            status_label = st.selectbox("状态", ["全部", "未验收", "初验中", "已验收"], key="batch_status")
+            status = None if status_label == "全部" else status_label
+        with top[3]:
+            st.write("")
+            if st.button("🔄 刷新批次", use_container_width=True, type="primary", key="refresh_batches"):
+                self._run_refresh([project])
+
+        keyword = st.text_input("搜索批次 / 提交方 / 类目", key="batch_keyword",
+                                placeholder="输入批次名、提交方或类目关键词…")
+        st.caption(f"上次刷新：{ledger.last_scan_text() or '尚未建立索引'}")
+
+        counts = ledger.counts_by_status(project, side="02")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("⚪ 未验收", counts.get("未验收", 0))
+        c2.metric("🟡 初验中", counts.get("初验中", 0))
+        c3.metric("🟢 已验收", counts.get("已验收", 0))
+        c4.metric("📦 03 已交付批次", len(ledger.list_batches(project, side="03")))
+
+        batches = ledger.list_batches(project, side=side, status=status, keyword=keyword)
+        if not batches:
+            st.info("当前筛选条件下没有批次。首次使用请点击「刷新批次」建立索引。")
+            return
+
+        rows = []
+        for b in batches:
+            rows.append({
+                "项目": b["project"],
+                "侧": "02 待验收" if b["side"] == "02" else "03 申请终验",
+                "类目": b.get("category") or "—",
+                "提交方": b.get("submitter") or "—",
+                "批次": b["name"],
+                "编号数": b["total"],
+                "已验": b["total"] if b["side"] == "03" else b["done"],
+                "状态": f"{STATUS_ICON.get(b['status'], '')} {b['status']}",
+                "验收员": b.get("verifiers") or "—",
+                "最近更新": _fmt_time(b.get("mtime")),
+            })
+        df = pd.DataFrame(rows)
+        event = st.dataframe(
+            df, use_container_width=True, hide_index=True,
+            on_select="rerun", selection_mode="single-row",
+            key="batch_table",
+        )
+        st.caption("点击任意一行进入批次：02 批次进入验收界面；03 批次为只读历史。")
+
+        selected = getattr(getattr(event, "selection", None), "rows", []) or []
+        if selected:
+            idx = selected[0]
+            if 0 <= idx < len(batches):
+                self._open_batch(batches[idx])
+
+    def _render_startup_notice(self):
+        if "startup_new_batches" not in st.session_state:
+            st.session_state.startup_new_batches = []
+            # 只有已经建过索引才提示，避免首次使用把全部批次都算成“新批次”
+            if ledger.last_scan_text():
+                try:
+                    st.session_state.startup_new_batches = ledger.quick_discover()
+                except Exception:
+                    st.session_state.startup_new_batches = []
+        new_batches = st.session_state.get("startup_new_batches") or []
+        if new_batches:
+            names = "、".join(os.path.basename(x["path"]) for x in new_batches[:5])
+            more = f" 等 {len(new_batches)} 个" if len(new_batches) > 5 else ""
+            st.info(f"🔔 发现 {len(new_batches)} 个新批次：{names}{more}。点击「刷新批次」后才会纳入。")
+
+    def _run_refresh(self, projects):
+        with st.status("正在刷新批次索引…", expanded=True) as status:
+            def progress(text, cur, total):
+                status.update(label=f"{text}  {cur}/{total}")
+
+            stats = ledger.refresh(projects=projects, progress=progress)
+            status.update(label="刷新完成", state="complete", expanded=False)
+        st.session_state.startup_new_batches = []
+        msg = f"✅ 刷新完成：新增 {stats['new']}，更新 {stats['updated']}，跳过 {stats['skipped']}"
+        if stats["errors"]:
+            msg += f"，异常 {len(stats['errors'])}"
+        st.success(msg)
+        if stats["errors"]:
+            with st.expander("查看异常"):
+                st.code("\n".join(stats["errors"][:50]))
+        st.rerun()
+
+    def _open_batch(self, batch):
+        st.session_state.current_batch_id = batch["id"]
+        st.session_state.current_batch_name = batch["name"]
+        st.session_state.current_project = batch["project"]
+        if batch["side"] != "02":
+            st.session_state.detail_batch_id = batch["id"]
+            st.session_state.page = "batch_detail"
+            st.rerun()
+            return
+        self.open_batch_for_acceptance(batch)
+
+    def open_batch_for_acceptance(self, batch):
+        path = batch["path"]
+        if not os.path.isdir(path):
+            st.error(f"批次目录不存在：{path}")
+            return
+        from disk_io import scan_files_from_disk
+
+        self.reset_task_state()
+        st.session_state.root_path = path
+        st.session_state.current_project = batch["project"]
+        st.session_state.current_batch_id = batch["id"]
+        st.session_state.current_batch_name = batch["name"]
+        st.session_state.scan_cache_buster += 1
+        scanned = scan_files_from_disk(
+            path, st.session_state.scan_cache_buster,
+            rules_json=__import__("json").dumps(st.session_state.scan_rules, sort_keys=True, ensure_ascii=False),
+        )
+        if not scanned:
+            st.error("这个批次下没有找到可验收的编号文件夹（可能仍在解压，或编号规则不匹配）。")
+            return
+        st.session_state.data_groups = scanned
+        st.session_state.current_id = scanned[0]["id"]
+        st.session_state.page = "accept"
+        st.rerun()
+
+    # ── 03 只读批次详情 ──
+    def render_batch_detail(self):
+        batch = ledger.get_batch(st.session_state.get("detail_batch_id"))
+        if not batch:
+            st.warning("批次不存在，请返回批次台。")
+            return
+        st.markdown(f"## 📄 {batch['name']}")
+        st.caption(
+            f"项目：{batch['project']}　|　侧：03 申请终验（只读）　|　"
+            f"状态：{STATUS_ICON.get(batch['status'], '')} {batch['status']}　|　"
+            f"编号：{batch['total'] if batch['side'] == '03' else batch['done']}/{batch['total']}"
+        )
+        if batch["side"] == "03":
+            st.info("这是 03 申请终验中的历史批次，只读展示。终验中 / 交付状态由领导维护，平台不改动。")
+        c1, c2, c3 = st.columns([1, 1, 3])
+        with c1:
+            if st.button("📂 打开文件夹", use_container_width=True, key="detail_open"):
+                self.open_in_system(batch["path"])
+        with c2:
+            linked = ledger.get_batch(batch.get("linked_batch_id")) if batch.get("linked_batch_id") else None
+            if linked and st.button("↔ 关联的 02 批次", use_container_width=True, key="detail_link"):
+                self._open_batch(linked)
+        with c3:
+            st.caption(batch["path"])
+
+        items = ledger.get_batch_items(batch["id"])
+        if not items:
+            st.info("没有编号数据。")
+            return
+        df = pd.DataFrame([{
+            "编号": it["image_id"],
+            "结果": it.get("result") or "",
+            "验收员": it.get("verifier") or "",
+            "备注": it.get("note") or "",
+            "验收时间": it.get("checked_at") or "",
+        } for it in items])
+        st.dataframe(df, use_container_width=True, hide_index=True, height=420)
+
+        ids = [it["image_id"] for it in items]
+        pick = st.selectbox("查看某个编号的原图", ids, key="detail_pick")
+        if st.button("🖼️ 加载原图", key="detail_load_img"):
+            it = next((x for x in items if x["image_id"] == pick), None)
+            imgs = _list_images(it["folder"]) if it else []
+            if not imgs:
+                st.warning("该编号文件夹下没有图片。")
+            else:
+                cols = st.columns(min(2, len(imgs)))
+                for col, p in zip(cols, imgs):
+                    with col:
+                        st.image(p, caption=os.path.basename(p), use_container_width=True)
+
+    # ── 编号查询 ──
+    def render_id_query(self):
+        st.markdown("## 🔍 编号查询")
+        st.caption("输入完整编号，查询它落在哪些批次、由谁验收、结果与错误备注。")
+        c1, c2 = st.columns([3, 1])
+        with c1:
+            q = st.text_input("编号", key="id_query_input", placeholder="例如 31124201",
+                              label_visibility="collapsed")
+        with c2:
+            do_query = st.button("查询", use_container_width=True, type="primary", key="id_query_btn")
+
+        if do_query and q.strip():
+            st.session_state.id_query_value = q.strip()
+        value = st.session_state.get("id_query_value", "").strip()
+        if not value:
+            return
+
+        records = ledger.query_id(value)
+        items = ledger.query_item_anywhere(value)
+        if not records and not items:
+            st.warning(f"没有找到编号 {value}。请确认编号完整，或先刷新批次索引。")
+            return
+
+        st.markdown(f"### 编号 `{value}`")
+        if records:
+            st.markdown("**验收记录**")
+            for r in records:
+                icon = STATUS_ICON.get(r.get("batch_status"), "")
+                with st.container(border=True):
+                    st.markdown(
+                        f"**{r['project']} / {r['batch_name']}**　"
+                        f"{'02 待验收' if r['side'] == '02' else '03 申请终验'}　{icon} {r.get('batch_status','')}"
+                    )
+                    cat = r.get("category_path") or " / ".join(
+                        x for x in [r.get("l1"), r.get("l2"), r.get("l3"), r.get("l4")] if x)
+                    st.caption(
+                        f"验收员：{r.get('verifier') or '—'}　|　结果：{r.get('result') or '—'}　|　"
+                        f"时间：{r.get('checked_at') or '—'}　|　类目：{cat or '—'}"
+                    )
+                    if r.get("note"):
+                        st.write(f"备注：{r['note']}")
+                    if r.get("tags"):
+                        st.caption(f"标签：{r['tags']}")
+                    if r.get("screenshots"):
+                        st.caption(f"错误截图：{r['screenshots']}")
+                    b1, b2 = st.columns([1, 1])
+                    with b1:
+                        if st.button("进入该批次", key=f"q_enter_{r['batch_id']}_{r['id']}",
+                                     use_container_width=True):
+                            batch = ledger.get_batch(r["batch_id"])
+                            if batch:
+                                self._open_batch(batch)
+                    with b2:
+                        if st.button("打开编号文件夹", key=f"q_open_{r['batch_id']}_{r['id']}",
+                                     use_container_width=True):
+                            it = ledger.get_item(r["batch_id"], value)
+                            if it:
+                                self.open_in_system(it["folder"])
+
+        if items:
+            st.markdown("**数据落点**")
+            for it in items:
+                st.caption(
+                    f"{it['project']} / {it['batch_name']}　"
+                    f"（{'02' if it['side']=='02' else '03'}）　{it.get('result') or '未验收'}"
+                )
+
+        # 原图
+        folder = next((it["folder"] for it in items if it.get("folder")), None)
+        if folder:
+            st.markdown("**原图**")
+            imgs = _list_images(folder, limit=4)
+            if not imgs:
+                st.caption("编号文件夹下没有图片。")
+            else:
+                cols = st.columns(min(2, len(imgs)))
+                for col, p in zip(cols, imgs):
+                    with col:
+                        st.image(p, caption=os.path.basename(p), use_container_width=True)
+                if st.button("📂 打开编号文件夹", key="query_open_folder"):
+                    self.open_in_system(folder)
+
+    # ── 验收员统计 ──
+    def render_verifier_stats(self):
+        st.markdown("## 📊 验收员统计")
+        config = ledger.load_projects_config()
+        projects = ["全部"] + [p["name"] for p in ledger.enabled_projects(config)]
+        project_label = st.selectbox("项目", projects, key="stats_project")
+        project = None if project_label == "全部" else project_label
+
+        stats = ledger.verifier_stats(project)
+        if not stats:
+            st.info("还没有验收记录。")
+            return
+        df = pd.DataFrame([{
+            "验收员": s["verifier"],
+            "验过批次": s["batches"],
+            "验过编号": s["images"],
+            "最近验收": s["last_at"] or "",
+        } for s in stats])
+        st.dataframe(df, use_container_width=True, hide_index=True)
+
+        verifier_names = [s["verifier"] for s in stats]
+        current_verifier = st.session_state.get("verifier_name") or st.session_state.get("operator_name") or ""
+        default_idx = verifier_names.index(current_verifier) if current_verifier in verifier_names else 0
+        verifier = st.selectbox("查看某位验收员的批次", verifier_names,
+                                index=default_idx, key="stats_verifier")
+        batches = ledger.verifier_batches(verifier, project)
+        if batches:
+            rows = [{
+                "项目": b["project"],
+                "侧": "02" if b["side"] == "02" else "03",
+                "批次": b["name"],
+                "该员已验": b["verified"],
+                "批次总数": b["total"],
+                "状态": b["status"],
+                "最近验收": b.get("last_at") or "",
+            } for b in batches]
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    # ── 项目与类目设置 ──
+    def render_project_settings(self):
+        st.markdown("## ⚙️ 项目与类目设置")
+
+        st.markdown("### 个人设置")
+        v = st.text_input("验收员姓名", value=st.session_state.get("verifier_name", ""),
+                          key="cfg_verifier_name",
+                          help="写入验收记录 CSV 的「验收员」列；留空沿用操作员名称。")
+        if v != st.session_state.get("verifier_name", ""):
+            st.session_state.verifier_name = v.strip()
+            self._save_settings()
+
+        config = ledger.load_projects_config()
+
+        st.markdown("### 共享盘位置")
+        c1, c2 = st.columns(2)
+        with c1:
+            source_root = st.text_input("02 待验收根目录", value=config.get("source_root", ""), key="cfg_source_root")
+        with c2:
+            delivery_root = st.text_input("03 申请终验根目录", value=config.get("delivery_root", ""), key="cfg_delivery_root")
+
+        st.markdown("### 项目")
+        st.caption("每个项目一套类目；停用的项目不会出现在批次台。")
+        projects = config.get("projects", [])
+        new_projects = []
+        for i, p in enumerate(projects):
+            c1, c2, c3 = st.columns([2, 2, 1])
+            with c1:
+                name = st.text_input(f"项目名 {i+1}", value=p["name"], key=f"cfg_proj_name_{i}",
+                                     label_visibility="collapsed")
+            with c2:
+                enabled = st.checkbox("启用", value=p.get("enabled", True), key=f"cfg_proj_en_{i}")
+            with c3:
+                st.caption(p["name"])
+            if name.strip():
+                new_projects.append({
+                    "name": name.strip(),
+                    "enabled": enabled,
+                    "source_dir": name.strip(),
+                    "delivery_dir": name.strip(),
+                })
+
+        with st.expander("➕ 新增项目"):
+            new_name = st.text_input("项目名称", key="cfg_new_project")
+            if st.button("添加项目", key="cfg_add_project") and new_name.strip():
+                if new_name.strip() not in [p["name"] for p in new_projects]:
+                    new_projects.append({"name": new_name.strip(), "enabled": True,
+                                         "source_dir": new_name.strip(), "delivery_dir": new_name.strip()})
+                    st.rerun()
+
+        if st.button("💾 保存项目设置", type="primary", key="cfg_save_projects"):
+            config["source_root"] = source_root.strip()
+            config["delivery_root"] = delivery_root.strip()
+            config["projects"] = new_projects
+            if ledger.save_projects_config(config):
+                st.success("✅ 项目设置已保存。")
+                st.rerun()
+            else:
+                st.error("保存失败。")
+
+        st.divider()
+        st.markdown("### 项目类目树")
+        st.caption("类目按项目独立保存；验收时逐级选择，选到叶子类目为止。")
+        enabled_names = [p["name"] for p in new_projects if p.get("enabled")]
+        if not enabled_names:
+            st.info("请先启用项目。")
+            return
+        project = st.selectbox("编辑哪个项目的类目", enabled_names, key="cfg_cat_project")
+        categories_config = st.session_state.categories_config
+        tree = get_project_tree(categories_config, project)
+        self._render_category_tree_editor(project, tree, categories_config)
+
+    def _render_category_tree_editor(self, project, tree, categories_config):
+        """在项目下增删多级类目。"""
+        import json as _json
+        tree_json = st.text_area(
+            "类目树（JSON，可直接编辑）",
+            value=_json.dumps(tree, ensure_ascii=False, indent=2),
+            height=260,
+            key=f"cfg_cat_json_{project}",
+            help='结构示例：{"一级类目": {"二级类目": {"三级类目": {}}}}；空 {} 表示叶子。',
+        )
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button("💾 保存类目树", type="primary", use_container_width=True,
+                         key=f"cfg_cat_save_{project}"):
+                try:
+                    parsed = _json.loads(tree_json or "{}")
+                    if not isinstance(parsed, dict):
+                        raise ValueError("顶层必须是对象")
+                    set_project_tree(categories_config, project, parsed)
+                    if save_categories_config(categories_config):
+                        st.session_state.categories_config = categories_config
+                        st.success("✅ 类目树已保存。")
+                        st.rerun()
+                    else:
+                        st.error("保存失败。")
+                except Exception as e:
+                    st.error(f"JSON 格式错误：{e}")
+        with c2:
+            if st.button("📋 从默认类目复制", use_container_width=True,
+                         key=f"cfg_cat_copy_{project}"):
+                set_project_tree(categories_config, project,
+                                 get_project_tree(categories_config, "_默认"))
+                save_categories_config(categories_config)
+                st.session_state.categories_config = categories_config
+                st.rerun()
+
+        leaves = iter_category_leaves(tree)
+        if leaves:
+            st.caption(f"当前共 {len(leaves)} 条叶子类目：")
+            st.code("\n".join(" / ".join(x) for x in leaves[:50]))

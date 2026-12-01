@@ -9,11 +9,12 @@ import platform
 import subprocess
 
 from utils import (
-    BASE_DIR, DEFAULT_CATEGORIES,
+    BASE_DIR, DEFAULT_CATEGORY_TREE,
     save_categories_config, save_scan_rules, DEFAULT_SCAN_RULES,
     clean_suffix_list, clean_suffix,
     folder_pattern_from_digit_length, build_folder_pattern_regex,
     FOLDER_BLOCK_RULES, normalize_folder_pattern, match_folder_name,
+    get_project_tree, set_project_tree,
 )
 
 # 二级分类快捷键序列（按顺序分配）
@@ -166,7 +167,8 @@ class SettingsMixin:
                 logging.warning("设置文件加载失败: %s - %s", settings_file, str(e))
                 st.session_state['_settings_load_error'] = str(e)
         return {"layout_width": 80, "layout_height": 85, "view_mode": "四宫格", "root_path": "",
-                "annotator_confirm_enabled": False, "operator_name": "", "task_type": "新标",
+                "annotator_confirm_enabled": False, "operator_name": "", "verifier_name": "",
+                "task_type": "新标",
                 "textarea_mode": "auto", "textarea_height": 68}
 
     def _save_settings(self):
@@ -192,6 +194,7 @@ class SettingsMixin:
                 "root_path": st.session_state.get('root_path', ""),
                 "annotator_confirm_enabled": st.session_state.get('annotator_confirm_enabled', False),
                 "operator_name": st.session_state.get('operator_name', ""),
+                "verifier_name": st.session_state.get('verifier_name', ""),
                 "task_type": st.session_state.get('task_type', "新标"),
                 "enable_hotkeys": st.session_state.get('enable_hotkeys', True),
                 "textarea_mode": st.session_state.get('textarea_mode', 'auto'),
@@ -235,7 +238,7 @@ class SettingsMixin:
     def inject_hotkeys(self):
         # 获取二级分类快捷键映射
         l2_shortcuts = self._get_l2_shortcuts_json()
-        js_code = f"""
+        js_code = fr"""
         <script>
         (function() {{
             const doc = window.parent.document;
@@ -412,13 +415,18 @@ class SettingsMixin:
         components.html(js_code, height=0, width=0)
 
     def _get_l2_shortcuts_json(self):
-        """生成二级分类快捷键映射JSON"""
-        l2_mapping = st.session_state.categories_config.get('L2', DEFAULT_CATEGORIES['L2'])
-        l1 = st.session_state.get('sticky_l1', '')
-        l2_opts = l2_mapping.get(l1, [])
+        """生成二级类目快捷键映射JSON（按当前项目、当前一级类目）。"""
+        config = st.session_state.get('categories_config', {})
+        project = st.session_state.get('current_project', '')
+        tree = get_project_tree(config, project)
+        path = st.session_state.get('sticky_category_paths', {}).get(project, [])
+        node = tree
+        for name in path[:1]:
+            node = node.get(name, {})
+        options = list(node.keys()) if isinstance(node, dict) else []
 
         shortcuts = {}
-        for i, opt in enumerate(l2_opts):
+        for i, opt in enumerate(options):
             if i < len(SECOND_LEVEL_SHORTCUTS):
                 shortcuts[SECOND_LEVEL_SHORTCUTS[i]] = opt
         return json.dumps(shortcuts, ensure_ascii=False)
@@ -569,76 +577,13 @@ class SettingsMixin:
     def render_category_manager(self):
         with st.expander("📋 分类管理", expanded=False):
             config = st.session_state.categories_config
-            l1_list = config.get('L1', [])
-            l2_dict = config.get('L2', {})
-
-            st.markdown("**一级分类 (L1)**")
-            for i, l1 in enumerate(l1_list):
-                c1, c2 = st.columns([4, 1])
-                with c1:
-                    new_l1 = st.text_input(f"L1_{i}", value=l1, label_visibility="collapsed", key=f"l1_edit_{i}")
-                    if new_l1 != l1:
-                        if new_l1 and new_l1 not in l1_list:
-                            l1_list[i] = new_l1
-                            if l1 in l2_dict:
-                                l2_dict[new_l1] = l2_dict.pop(l1)
-                with c2:
-                    if st.button("🗑️", key=f"l1_del_{i}", help=f"删除: {l1}"):
-                        l1_list.pop(i)
-                        if l1 in l2_dict:
-                            del l2_dict[l1]
-                        st.rerun()
-
-            new_l1_input = st.text_input("新增一级分类", placeholder="输入新分类名称...", key="new_l1_input", label_visibility="collapsed")
-            if st.button("➕ 添加一级分类", key="add_l1_btn", use_container_width=True):
-                if new_l1_input and new_l1_input not in l1_list:
-                    l1_list.append(new_l1_input)
-                    l2_dict[new_l1_input] = []
-                    st.rerun()
-
-            st.divider()
-            st.markdown("**二级分类 (L2)**")
-
-            if l1_list:
-                selected_l1 = st.selectbox("选择一级分类", l1_list, key="l2_parent_select", label_visibility="collapsed")
-                l2_options = l2_dict.get(selected_l1, [])
-
-                for i, l2 in enumerate(l2_options):
-                    c1, c2 = st.columns([4, 1])
-                    with c1:
-                        new_l2 = st.text_input(f"L2_{i}", value=l2, label_visibility="collapsed", key=f"l2_edit_{selected_l1}_{i}")
-                        if new_l2 != l2:
-                            if new_l2 and new_l2 not in l2_options:
-                                l2_options[i] = new_l2
-                    with c2:
-                        if st.button("🗑️", key=f"l2_del_{selected_l1}_{i}", help=f"删除: {l2}"):
-                            l2_options.pop(i)
-                            st.rerun()
-
-                new_l2_input = st.text_input("新增二级分类", placeholder="输入子类名称...", key=f"new_l2_input_{selected_l1}", label_visibility="collapsed")
-                if st.button("➕ 添加二级分类", key=f"add_l2_btn_{selected_l1}", use_container_width=True):
-                    if new_l2_input and new_l2_input not in l2_options:
-                        l2_options.append(new_l2_input)
-                        st.rerun()
-            else:
-                st.info("请先添加一级分类")
-
-            st.divider()
-            c_save, c_reset = st.columns(2)
-            with c_save:
-                if st.button("💾 保存配置", type="primary", use_container_width=True):
-                    config['L1'] = l1_list
-                    config['L2'] = l2_dict
-                    if save_categories_config(config):
-                        st.session_state.categories_config = config
-                        st.success("✅ 配置已保存并生效！")
-                    else:
-                        st.error("❌ 保存失败")
-            with c_reset:
-                if st.button("🔄 恢复默认", use_container_width=True):
-                    st.session_state.categories_config = DEFAULT_CATEGORIES.copy()
-                    save_categories_config(DEFAULT_CATEGORIES)
-                    st.rerun()
+            project = st.session_state.get('current_project') or ""
+            if not project:
+                st.info("请先在批次台选择一个项目。")
+                return
+            st.caption(f"当前项目：**{project}**。每个项目一套类目，验收时逐级选择到叶子。")
+            tree = get_project_tree(config, project)
+            self._render_category_tree_editor(project, tree, config)
 
     # ── 标签选择器 ──
 
@@ -811,6 +756,18 @@ class SettingsMixin:
         op_clean = self._sanitize_operator_name(op_raw)
         if op_clean != st.session_state.operator_name:
             st.session_state.operator_name = op_clean
+            self._save_settings()
+
+        # 验收员姓名（写入 CSV 的「验收员」列；留空沿用操作员）
+        st.caption("🧾 验收员姓名")
+        verifier_raw = st.text_input(
+            "验收员姓名", value=st.session_state.get('verifier_name', ''),
+            placeholder="留空则沿用操作员名称", key="_verifier_name_ds",
+            label_visibility="collapsed",
+        )
+        verifier_clean = self._sanitize_operator_name(verifier_raw)
+        if verifier_clean != st.session_state.get('verifier_name', ''):
+            st.session_state.verifier_name = verifier_clean
             self._save_settings()
 
         path_in = st.text_input("任务根目录", value=st.session_state.root_path, placeholder="请输入任务根目录路径...", label_visibility="collapsed")
@@ -1665,12 +1622,20 @@ class SettingsMixin:
         st.write("")
 
         if show_operator:
-            st.caption("👤 操作员")
+            st.caption("👤 操作员 / 验收员")
             op_raw = st.text_input("操作员名称", value=st.session_state.operator_name,
                                    placeholder="请输入您的姓名...", key=f"{key_prefix}_op_name_ds", label_visibility="collapsed")
             op_clean = self._sanitize_operator_name(op_raw)
             if op_clean != st.session_state.operator_name:
                 st.session_state.operator_name = op_clean
+                self._save_settings()
+            verifier_raw = st.text_input(
+                "验收员姓名（写入验收记录）", value=st.session_state.get('verifier_name', ''),
+                placeholder="留空则沿用操作员名称", key=f"{key_prefix}_verifier_name",
+            )
+            verifier_clean = self._sanitize_operator_name(verifier_raw)
+            if verifier_clean != st.session_state.get('verifier_name', ''):
+                st.session_state.verifier_name = verifier_clean
                 self._save_settings()
             st.divider()
 

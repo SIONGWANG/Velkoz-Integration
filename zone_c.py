@@ -3,10 +3,9 @@ import streamlit as st
 import os
 import json
 
-from utils import DEFAULT_CATEGORIES
+from utils import get_project_tree, CATEGORY_LEVEL_LABELS
 from disk_io import preload_next_images
 from easter_eggs import on_status_judged, on_screenshot_pasted, on_undo_status
-from settings_mixin import SECOND_LEVEL_SHORTCUTS
 
 STATUS_OPTIONS = ["合格", "不合格", "修改后合格", "待定"]
 
@@ -140,50 +139,65 @@ class ZoneCMixin:
         else:
             st.caption("当前查询/筛选范围无数据")
 
-        # 4. 分类标签 L1 / L2
+        # 4. 分类标签：按项目逐级选择，直到叶子类目
         config = st.session_state.categories_config
-        l1_options = config.get('L1', DEFAULT_CATEGORIES['L1'])
-        l2_mapping = config.get('L2', DEFAULT_CATEGORIES['L2'])
+        project = st.session_state.get('current_project') or ""
+        tree = get_project_tree(config, project)
+        paths = st.session_state.setdefault('sticky_category_paths', {})
+        prev_path = list(paths.get(project, []))
 
-        if l1_options:
-            l1_display = [f"🔵 {opt}" for opt in l1_options]
-            l1_default = f"🔵 {st.session_state.sticky_l1}" if st.session_state.sticky_l1 else None
-            try: l1_sel_display = st.pills("L1", l1_display, selection_mode="single", default=l1_default, label_visibility="collapsed")
-            except Exception: l1_sel_display = st.radio("L1", l1_display, label_visibility="collapsed")
-            l1_sel = l1_sel_display.replace("🔵 ", "") if l1_sel_display else None
-            if l1_sel != st.session_state.sticky_l1:
-                st.session_state.sticky_l1 = l1_sel; st.session_state.sticky_l2 = None
+        # 校验历史选择是否仍存在于当前树中
+        node = tree
+        valid_path = []
+        for name in prev_path:
+            if name in node:
+                valid_path.append(name)
+                node = node[name]
+            else:
+                break
+        prev_path = valid_path
 
-            l2_opts = l2_mapping.get(st.session_state.sticky_l1, [])
-            if l2_opts:
-                # 生成带快捷键提示的显示文本
-                l2_display = []
-                for i, opt in enumerate(l2_opts):
-                    if i < len(SECOND_LEVEL_SHORTCUTS):
-                        l2_display.append(f"🟢 {opt}  [{SECOND_LEVEL_SHORTCUTS[i]}]")
-                    else:
-                        l2_display.append(f"🟢 {opt}")
+        new_path = []
+        node = tree
+        level = 0
+        while node:
+            options = list(node.keys())
+            label = CATEGORY_LEVEL_LABELS[level] if level < len(CATEGORY_LEVEL_LABELS) else f"{level + 1}级类目"
+            default = prev_path[level] if level < len(prev_path) and prev_path[level] in options else None
+            try:
+                sel = st.pills(label, options, selection_mode="single", default=default,
+                               key=f"cat_{project}_{level}")
+            except Exception:
+                idx = options.index(default) if default in options else 0
+                sel = st.radio(label, options, index=idx, horizontal=True,
+                               key=f"cat_radio_{project}_{level}")
+            if not sel:
+                break
+            new_path.append(sel)
+            node = node[sel]
+            level += 1
 
-                # 查找当前选中项的显示文本
-                l2_default = None
-                if st.session_state.sticky_l2:
-                    for display in l2_display:
-                        if st.session_state.sticky_l2 in display:
-                            l2_default = display
-                            break
+        if new_path != prev_path:
+            paths[project] = new_path
+            st.session_state.sticky_l1 = new_path[0] if new_path else ""
+            st.session_state.sticky_l2 = new_path[1] if len(new_path) > 1 else None
+            # 清掉更深的旧选择，避免降级后仍显示旧值
+            for deeper in range(len(new_path), len(CATEGORY_LEVEL_LABELS)):
+                st.session_state.pop(f"cat_{project}_{deeper}", None)
+                st.session_state.pop(f"cat_radio_{project}_{deeper}", None)
 
-                try: l2_sel_display = st.pills("L2", l2_display, selection_mode="single", default=l2_default, label_visibility="collapsed")
-                except Exception: l2_sel_display = st.radio("L2", l2_display, label_visibility="collapsed")
+        l1_sel = new_path[0] if new_path else None
+        l2_sel = new_path[1] if len(new_path) > 1 else None
 
-                # 提取实际分类名称（去掉快捷键标记）
-                if l2_sel_display:
-                    l2_sel = l2_sel_display.replace("🟢 ", "").split("  [")[0].strip()
-                else:
-                    l2_sel = None
-                if l2_sel != st.session_state.sticky_l2: st.session_state.sticky_l2 = l2_sel
-            else: l2_sel = None
-        else:
-            l1_sel = None; l2_sel = None
+        def _category_missing():
+            if not tree:
+                return []
+            if not new_path:
+                return ["一级类目"]
+            if node:
+                label = CATEGORY_LEVEL_LABELS[level] if level < len(CATEGORY_LEVEL_LABELS) else f"{level + 1}级类目"
+                return [label]
+            return []
 
         # 预读当前状态值（按钮值来自上一轮 on_click 更新）
         status_sel = st.session_state.get('status_pills')
@@ -223,10 +237,7 @@ class ZoneCMixin:
             elif not feedback_text.strip():
                 st.session_state[manual_key] = False
 
-            missing_fields = []
-            if l1_options and status_sel in ["合格", "修改后合格"]:
-                if not l1_sel: missing_fields.append("一级目录")
-                if not l2_sel: missing_fields.append("二级目录")
+            missing_fields = _category_missing() if status_sel in ["合格", "修改后合格"] else []
             if not status_sel: missing_fields.append("验收结果")
 
             btn_row1 = st.columns([1, 1.1, 1.1])
@@ -291,10 +302,7 @@ class ZoneCMixin:
 
         if is_pass_submit:
             status_sel = "合格"
-            missing_fields = []
-            if l1_options:
-                if not l1_sel: missing_fields.append("一级目录")
-                if not l2_sel: missing_fields.append("二级目录")
+            missing_fields = _category_missing()
             if missing_fields:
                 st.error(f"🛑 无法提交！请补充：{'、'.join(missing_fields)}")
             else:
@@ -302,10 +310,7 @@ class ZoneCMixin:
 
         if is_modified_submit:
             status_sel = "修改后合格"
-            missing_fields = []
-            if l1_options:
-                if not l1_sel: missing_fields.append("一级目录")
-                if not l2_sel: missing_fields.append("二级目录")
+            missing_fields = _category_missing()
             if missing_fields:
                 st.error(f"🛑 无法提交！请补充：{'、'.join(missing_fields)}")
             else:
@@ -320,7 +325,7 @@ class ZoneCMixin:
                 current_imgs = st.session_state[pool_key]
 
                 success, save_msg = self.save_to_disk(
-                    group, l1_sel, l2_sel, status_sel,
+                    group, new_path, status_sel,
                     final_zh, final_en, feedback_text, current_imgs
                 )
 

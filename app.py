@@ -5,8 +5,8 @@ import pandas as pd
 import logging
 
 from utils import (
-    APP_NAME, APP_VERSION, BASE_DIR, DEFAULT_CATEGORIES,
-    load_categories_config,
+    APP_NAME, APP_VERSION, BASE_DIR,
+    load_categories_config, get_project_tree,
     load_scan_rules,
 )
 
@@ -19,6 +19,8 @@ from export_mixin import ExportMixin
 from zone_a import ZoneAMixin
 from zone_b import ZoneBMixin
 from zone_c import ZoneCMixin
+from batch_mixin import BatchMixin
+import ledger
 
 
 # ==========================================
@@ -35,7 +37,7 @@ logging.basicConfig(
     ]
 )
 
-class AcceptanceApp(DataMixin, SettingsMixin, ExportMixin, ZoneAMixin, ZoneBMixin, ZoneCMixin):
+class AcceptanceApp(DataMixin, SettingsMixin, ExportMixin, ZoneAMixin, ZoneBMixin, ZoneCMixin, BatchMixin):
     def __init__(self):
         settings = self._load_settings()
         # 缓存维护：启动时后台清理临时文件并按上限收紧；只保留当前批次缓存
@@ -83,13 +85,25 @@ class AcceptanceApp(DataMixin, SettingsMixin, ExportMixin, ZoneAMixin, ZoneBMixi
 
         if 'operator_name' not in st.session_state:
             st.session_state.operator_name = settings.get('operator_name', "")
+        if 'verifier_name' not in st.session_state:
+            st.session_state.verifier_name = settings.get('verifier_name', "")
 
         if 'task_type' not in st.session_state:
             st.session_state.task_type = settings.get('task_type', "新标")
 
-        config = st.session_state.categories_config
-        l1_list = config.get('L1', DEFAULT_CATEGORIES['L1'])
-        if 'sticky_l1' not in st.session_state: st.session_state.sticky_l1 = l1_list[0] if l1_list else ""
+        if 'page' not in st.session_state: st.session_state.page = "batches"
+        if 'current_project' not in st.session_state:
+            try:
+                _projects = [p["name"] for p in ledger.enabled_projects()]
+            except Exception:
+                _projects = []
+            st.session_state.current_project = _projects[0] if _projects else ""
+        if 'current_batch_id' not in st.session_state: st.session_state.current_batch_id = None
+        if 'current_batch_name' not in st.session_state: st.session_state.current_batch_name = ""
+        if 'detail_batch_id' not in st.session_state: st.session_state.detail_batch_id = None
+        if 'sticky_category_paths' not in st.session_state: st.session_state.sticky_category_paths = {}
+        # 旧版字段保留，避免其他模块引用时报错
+        if 'sticky_l1' not in st.session_state: st.session_state.sticky_l1 = ""
         if 'sticky_l2' not in st.session_state: st.session_state.sticky_l2 = None
 
         if '_saved_data_groups' not in st.session_state: st.session_state._saved_data_groups = None
@@ -118,6 +132,25 @@ class AcceptanceApp(DataMixin, SettingsMixin, ExportMixin, ZoneAMixin, ZoneBMixi
             pass
 
         st.markdown(MAIN_CSS + STATUS_BUTTON_JS, unsafe_allow_html=True)
+
+        # 1.26.0 顶部导航与页面路由
+        self.render_top_nav()
+        page = st.session_state.get("page", "batches")
+        if page == "batches":
+            self.render_batch_home()
+            return
+        if page == "batch_detail":
+            self.render_batch_detail()
+            return
+        if page == "query":
+            self.render_id_query()
+            return
+        if page == "stats":
+            self.render_verifier_stats()
+            return
+        if page == "settings":
+            self.render_project_settings()
+            return
 
         # 文本框高度脚本（固定/自适应），随设置注入
         try:
