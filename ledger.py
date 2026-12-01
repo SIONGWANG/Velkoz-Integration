@@ -1,5 +1,5 @@
 # ledger.py — 批次台账（本地 SQLite 索引）
-"""1.26.0 数据管理层。
+"""1.26.0 数据管理层（1.26.1 增加复制到待终验所需的查询与单批次索引）。
 
 设计原则：
 - 只读扫描共享盘，绝不创建/改名/移动/删除源数据；
@@ -708,6 +708,33 @@ def get_batch_items(batch_id):
         conn.close()
 
 
+def get_qualified_items(batch_id):
+    """当前批次里最终结果为「合格 / 修改后合格」的编号（用于复制到待终验）。"""
+    conn = _connect()
+    try:
+        rows = conn.execute("""
+            SELECT image_id, folder, result, verifier, checked_at
+            FROM items
+            WHERE batch_id=? AND result IN ('合格', '修改后合格')
+            ORDER BY image_id
+        """, (batch_id,)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def batch_last_checked_at(batch_id):
+    """批次内最新一条验收记录时间（用于推导验收 MMDD）。"""
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT MAX(checked_at) AS last_at FROM records WHERE batch_id=? AND checked_at<>''",
+            (batch_id,)).fetchone()
+        return (row["last_at"] if row else "") or ""
+    finally:
+        conn.close()
+
+
 def query_id(image_id):
     """按编号查询：返回所有批次内的记录（含批次信息）。"""
     image_id = str(image_id or "").strip()
@@ -826,6 +853,37 @@ def refresh_batch_records(batch_path):
         return True
     except Exception:
         logging.warning("单批次记录刷新失败: %s", batch_path, exc_info=True)
+        return False
+    finally:
+        conn.close()
+
+
+def index_batch_path(path):
+    """把刚创建/更新的单个批次立即写入本地索引，不整盘刷新。"""
+    if not path or not os.path.isdir(path):
+        return False
+    config = load_projects_config()
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        for project in enabled_projects(config):
+            for side in ("02", "03"):
+                root = project_root(config, project["name"], side)
+                if not root:
+                    continue
+                try:
+                    rel = os.path.relpath(path, root)
+                except ValueError:
+                    continue
+                if rel == os.curdir or rel.startswith(os.pardir):
+                    continue
+                _upsert_batch(cur, project["name"], side, root, path, incremental=False)
+                _link_delivery_batches(cur)
+                conn.commit()
+                return True
+        return False
+    except Exception:
+        logging.warning("批次索引更新失败: %s", path, exc_info=True)
         return False
     finally:
         conn.close()

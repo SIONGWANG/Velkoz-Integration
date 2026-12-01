@@ -101,6 +101,8 @@ class AcceptanceApp(DataMixin, SettingsMixin, ExportMixin, ZoneAMixin, ZoneBMixi
         if 'current_batch_id' not in st.session_state: st.session_state.current_batch_id = None
         if 'current_batch_name' not in st.session_state: st.session_state.current_batch_name = ""
         if 'detail_batch_id' not in st.session_state: st.session_state.detail_batch_id = None
+        if 'show_delivery_confirm' not in st.session_state: st.session_state.show_delivery_confirm = False
+        if '_delivery_result' not in st.session_state: st.session_state._delivery_result = None
         if 'sticky_category_paths' not in st.session_state: st.session_state.sticky_category_paths = {}
         # 旧版字段保留，避免其他模块引用时报错
         if 'sticky_l1' not in st.session_state: st.session_state.sticky_l1 = ""
@@ -213,6 +215,9 @@ class AcceptanceApp(DataMixin, SettingsMixin, ExportMixin, ZoneAMixin, ZoneBMixi
 
                 # ── 导出管理 ──
                 self.render_export_panel()
+
+                # ── 复制到待终验（仅 02 批次）──
+                self.render_delivery_panel()
 
                 # ── AI 预识别 ──
                 st.divider()

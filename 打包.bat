@@ -4,11 +4,11 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 :: ============================================================
-::  开发者工具 — 一键打包 Vel'Koz V1.26.0
-::  生成 Vel'Koz_V1.26.0.zip 发布包
+::  开发者工具 — 一键打包 Vel'Koz V1.26.1
+::  生成 Vel'Koz_V1.26.1.zip 发布包
 :: ============================================================
 
-set "VERSION=1.26.0"
+set "VERSION=1.26.1"
 set "OUTPUT_NAME=Vel'Koz_V%VERSION%"
 set "STAGE_DIR=_package_staging"
 
@@ -44,6 +44,7 @@ copy /y "export_utils.py" "%TARGET%\" >nul
 copy /y "easter_eggs.py" "%TARGET%\" >nul
 copy /y "batch_mixin.py" "%TARGET%\" >nul
 copy /y "ledger.py" "%TARGET%\" >nul
+copy /y "delivery.py" "%TARGET%\" >nul
 copy /y "image_cache.py" "%TARGET%\" >nul
 copy /y "search_service.py" "%TARGET%\" >nul
 copy /y "excel_importer.py" "%TARGET%\" >nul

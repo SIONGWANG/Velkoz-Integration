@@ -1,4 +1,4 @@
-# batch_mixin.py — 1.26.0 批次任务台 / 编号查询 / 验收统计 / 项目设置
+# batch_mixin.py — 1.26.1 批次任务台 / 编号查询 / 验收统计 / 复制到待终验 / 项目设置
 import os
 import datetime
 
@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 import ledger
+import delivery
 from utils import (
     APP_VERSION, IMAGE_EXTENSIONS,
     get_project_tree, set_project_tree, save_categories_config,
@@ -71,6 +72,8 @@ class BatchMixin:
             st.session_state.data_groups = []
             st.session_state.current_batch_id = None
             st.session_state.current_batch_name = ""
+            st.session_state.show_delivery_confirm = False
+            st.session_state._delivery_result = None
         st.rerun()
 
     # ── 批次任务台 ──
@@ -198,6 +201,8 @@ class BatchMixin:
         st.session_state.current_project = batch["project"]
         st.session_state.current_batch_id = batch["id"]
         st.session_state.current_batch_name = batch["name"]
+        st.session_state.show_delivery_confirm = False
+        st.session_state._delivery_result = None
         st.session_state.scan_cache_buster += 1
         scanned = scan_files_from_disk(
             path, st.session_state.scan_cache_buster,
@@ -381,6 +386,131 @@ class BatchMixin:
                 "最近验收": b.get("last_at") or "",
             } for b in batches]
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    # ── 复制到待终验 ──
+    def render_delivery_panel(self):
+        """02 验收页 A 区：把本批合格编号复制成 03 新批次。"""
+        batch_id = st.session_state.get("current_batch_id")
+        if not batch_id:
+            return
+        batch = ledger.get_batch(batch_id)
+        if not batch or batch.get("side") != "02":
+            return
+
+        st.divider()
+        st.caption("📮 复制到待终验")
+
+        result = st.session_state.get("_delivery_result")
+        if result:
+            if result.get("ok"):
+                st.success(
+                    f"✅ 已复制 {result['copied']}/{result['total']} 个编号，"
+                    f"共 {result['files']} 个文件\n"
+                    f"批次：{result['batch_name']}\n{result['batch_dir']}"
+                )
+                if result.get("duplicates"):
+                    st.warning(f"⚠️ 目标中原本已有 {len(result['duplicates'])} 个同编号，"
+                               f"已照样复制并覆盖同名文件。")
+                if result.get("missing"):
+                    st.warning(f"⚠️ {len(result['missing'])} 个编号源文件夹不存在，已跳过。")
+                if result.get("errors"):
+                    with st.expander(f"⚠️ {len(result['errors'])} 个异常"):
+                        st.code("\n".join(result["errors"][:50]))
+                c1, c2 = st.columns(2)
+                with c1:
+                    if st.button("📂 打开 03 批次文件夹", use_container_width=True,
+                                 key="delivery_open_target"):
+                        self.open_in_system(result["batch_dir"])
+                with c2:
+                    if st.button("✖ 清除结果", use_container_width=True, key="delivery_clear"):
+                        st.session_state._delivery_result = None
+                        st.rerun()
+            else:
+                st.error(result.get("msg") or "复制失败。")
+                if st.button("✖ 清除结果", use_container_width=True, key="delivery_clear_err"):
+                    st.session_state._delivery_result = None
+                    st.rerun()
+            return
+
+        items = ledger.get_qualified_items(batch_id)
+        if not items:
+            st.info("这个批次还没有「合格 / 修改后合格」的编号，暂无可复制的数据。")
+            return
+
+        accept_text = ledger.batch_last_checked_at(batch_id)
+        accept_date = (delivery.date_from_checked_at(accept_text)
+                       or delivery.derive_accept_date([it.get("checked_at") for it in items]))
+        plan = delivery.plan_delivery(
+            batch, items,
+            task_type=st.session_state.get("task_type", "新标"),
+            fallback_verifier=self._active_verifier(),
+            accept_date=accept_date,
+        )
+        if not plan.get("ok"):
+            st.warning(plan.get("reason") or "无法生成复制计划。")
+            return
+
+        st.markdown(f"**目标批次**：`{plan['batch_name']}`")
+        st.caption(f"合格编号 {plan['total']} 个　|　目标位置：{plan['qualified_dir']}")
+        if plan["existing_batch"]:
+            st.info("目标批次已存在，本次会把编号合并进去，不删除原有内容。")
+        if plan["duplicates"]:
+            preview = "、".join(plan["duplicates"][:8])
+            more = " 等" if len(plan["duplicates"]) > 8 else ""
+            st.warning(f"⚠️ 目标中已有 {len(plan['duplicates'])} 个同编号（{preview}{more}），"
+                       f"将照样复制，同名文件会被覆盖。")
+        if plan["missing"]:
+            preview = "、".join(plan["missing"][:8])
+            more = " 等" if len(plan["missing"]) > 8 else ""
+            st.warning(f"⚠️ {len(plan['missing'])} 个编号的源文件夹不存在（{preview}{more}），复制时会跳过。")
+        remain = (batch.get("total") or 0) - (batch.get("done") or 0)
+        if remain > 0:
+            st.caption(f"批次还有 {remain} 个编号没有最终结果；本次只复制已合格的编号。")
+
+        if not st.session_state.get("show_delivery_confirm"):
+            if st.button("📮 复制到待终验", type="primary", use_container_width=True,
+                         key="btn_delivery_start"):
+                st.session_state.show_delivery_confirm = True
+                st.rerun()
+            return
+
+        st.warning("确认后将创建 03 批次并复制合格编号；不会删除、移动或改名 02 的源数据。")
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button("❌ 取消", use_container_width=True, key="delivery_cancel"):
+                st.session_state.show_delivery_confirm = False
+                st.rerun()
+        with c2:
+            if st.button("✅ 确认复制", use_container_width=True, type="primary",
+                         key="delivery_confirm"):
+                self._run_delivery(plan)
+
+    def _run_delivery(self, plan):
+        with st.status("正在复制到待终验…", expanded=True) as status:
+            def progress(cur, total, image_id):
+                status.update(label=f"正在复制 {image_id}  ({cur}/{total})")
+
+            result = delivery.execute_plan(plan, progress=progress)
+            if result.get("ok"):
+                status.update(
+                    label=f"✅ 复制完成：{result['copied']}/{result['total']} 个编号",
+                    state="complete", expanded=False)
+            else:
+                status.update(label="❌ 复制失败", state="error")
+
+        st.session_state.show_delivery_confirm = False
+        if result.get("ok"):
+            try:
+                ledger.index_batch_path(result["batch_dir"])
+            except Exception:
+                import logging
+                logging.warning("新 03 批次写入索引失败", exc_info=True)
+            st.session_state._delivery_result = result
+            st.balloons()
+        else:
+            st.session_state._delivery_result = {
+                "ok": False, "msg": result.get("msg") or "复制失败。"}
+        st.rerun()
 
     # ── 项目与类目设置 ──
     def render_project_settings(self):
