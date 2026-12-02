@@ -581,9 +581,139 @@ class SettingsMixin:
             if not project:
                 st.info("请先在批次台选择一个项目。")
                 return
-            st.caption(f"当前项目：**{project}**。每个项目一套类目，验收时逐级选择到叶子。")
+            st.caption(f"当前项目：**{project}**。一级/二级分类按项目独立保存，验收时逐级选择。")
             tree = get_project_tree(config, project)
-            self._render_category_tree_editor(project, tree, config)
+            self._render_category_l1l2_editor(project, tree, config, key_prefix="catmgr")
+
+    def _clear_category_work(self, project):
+        """清除某项目的分类编辑缓存，保证不同入口看到同一份最新配置。"""
+        suffix = f"_{project}"
+        for key in list(st.session_state.keys()):
+            if key.startswith("_cat_work_") and key.endswith(suffix):
+                del st.session_state[key]
+
+    def _render_category_l1l2_editor(self, project, tree, config, key_prefix="catmgr"):
+        """旧版风格的一级/二级分类编辑器，按项目写入多级类目树。
+
+        只编辑前两级；若某个二级类目下已有三级及更深内容，保存时原样保留。
+        """
+        import copy
+
+        work_key = f"_cat_work_{key_prefix}_{project}"
+        if work_key not in st.session_state:
+            st.session_state[work_key] = {
+                "l1": list(tree.keys()),
+                "l2": {k: list(v.keys()) for k, v in tree.items()},
+                "deep": copy.deepcopy(tree),
+            }
+        work = st.session_state[work_key]
+        l1_list = work["l1"]
+        l2_dict = work["l2"]
+
+        st.markdown("**一级分类 (L1)**")
+        for i, l1 in enumerate(list(l1_list)):
+            c1, c2 = st.columns([5, 1])
+            with c1:
+                new_l1 = st.text_input(
+                    f"L1_{i}", value=l1, label_visibility="collapsed",
+                    key=f"{key_prefix}_l1_edit_{i}")
+            with c2:
+                if st.button("🗑️", key=f"{key_prefix}_l1_del_{i}", help=f"删除：{l1}"):
+                    l1_list.pop(i)
+                    l2_dict.pop(l1, None)
+                    work["deep"].pop(l1, None)
+                    st.rerun()
+            if new_l1 != l1 and new_l1.strip():
+                new_l1 = new_l1.strip()
+                if new_l1 not in l1_list:
+                    l1_list[i] = new_l1
+                    if l1 in l2_dict:
+                        l2_dict[new_l1] = l2_dict.pop(l1)
+                    if l1 in work["deep"]:
+                        work["deep"][new_l1] = work["deep"].pop(l1)
+                else:
+                    st.warning(f"一级分类「{new_l1}」已存在，未保存。")
+
+        new_l1_input = st.text_input("新增一级分类", placeholder="输入新分类名称…",
+                                     key=f"{key_prefix}_new_l1",
+                                     label_visibility="collapsed")
+        if st.button("➕ 添加一级分类", key=f"{key_prefix}_add_l1", use_container_width=True):
+            name = new_l1_input.strip()
+            if name and name not in l1_list:
+                l1_list.append(name)
+                l2_dict[name] = []
+                work["deep"][name] = {}
+                st.rerun()
+
+        st.divider()
+        st.markdown("**二级分类 (L2)**")
+        if not l1_list:
+            st.info("请先添加一级分类")
+        else:
+            selected_l1 = st.selectbox("选择一级分类", l1_list,
+                                       key=f"{key_prefix}_l2_parent",
+                                       label_visibility="collapsed")
+            options = l2_dict.setdefault(selected_l1, [])
+            for i, l2 in enumerate(list(options)):
+                c1, c2 = st.columns([5, 1])
+                with c1:
+                    new_l2 = st.text_input(
+                        f"L2_{i}", value=l2, label_visibility="collapsed",
+                        key=f"{key_prefix}_l2_edit_{selected_l1}_{i}")
+                with c2:
+                    if st.button("🗑️", key=f"{key_prefix}_l2_del_{selected_l1}_{i}",
+                                 help=f"删除：{l2}"):
+                        options.pop(i)
+                        work["deep"].get(selected_l1, {}).pop(l2, None)
+                        st.rerun()
+                if new_l2 != l2 and new_l2.strip():
+                    new_l2 = new_l2.strip()
+                    if new_l2 not in options:
+                        options[i] = new_l2
+                        deep_l1 = work["deep"].setdefault(selected_l1, {})
+                        if l2 in deep_l1:
+                            deep_l1[new_l2] = deep_l1.pop(l2)
+                    else:
+                        st.warning(f"二级分类「{new_l2}」已存在，未保存。")
+
+            new_l2_input = st.text_input("新增二级分类", placeholder="输入子类名称…",
+                                         key=f"{key_prefix}_new_l2_{selected_l1}",
+                                         label_visibility="collapsed")
+            if st.button("➕ 添加二级分类", key=f"{key_prefix}_add_l2_{selected_l1}",
+                         use_container_width=True):
+                name = new_l2_input.strip()
+                if name and name not in options:
+                    options.append(name)
+                    work["deep"].setdefault(selected_l1, {})[name] = {}
+                    st.rerun()
+
+        st.divider()
+        c_save, c_reset = st.columns(2)
+        with c_save:
+            if st.button("💾 保存分类配置", type="primary", use_container_width=True,
+                         key=f"{key_prefix}_save"):
+                new_tree = {}
+                for l1 in l1_list:
+                    deep_l1 = work["deep"].get(l1, {})
+                    new_tree[l1] = {}
+                    for l2 in l2_dict.get(l1, []):
+                        new_tree[l1][l2] = copy.deepcopy(deep_l1.get(l2, {}))
+                set_project_tree(config, project, new_tree)
+                if save_categories_config(config):
+                    st.session_state.categories_config = config
+                    self._clear_category_work(project)
+                    st.success("✅ 分类配置已保存并生效。")
+                    st.rerun()
+                else:
+                    st.error("❌ 保存失败。")
+        with c_reset:
+            if st.button("🔄 恢复默认", use_container_width=True,
+                         key=f"{key_prefix}_reset"):
+                set_project_tree(config, project, copy.deepcopy(DEFAULT_CATEGORY_TREE))
+                if save_categories_config(config):
+                    st.session_state.categories_config = config
+                    self._clear_category_work(project)
+                    st.rerun()
 
     # ── 标签选择器 ──
 

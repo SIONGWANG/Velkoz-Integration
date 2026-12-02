@@ -1,6 +1,7 @@
-# batch_mixin.py — 1.26.1 批次任务台 / 编号查询 / 验收统计 / 复制到待终验 / 项目设置
+# batch_mixin.py — 1.26.2 批次任务台 / 编号查询 / 验收统计 / 复制到待终验 / 项目设置
 import os
 import datetime
+import logging
 
 import pandas as pd
 import streamlit as st
@@ -39,7 +40,7 @@ class BatchMixin:
     # ── 顶部导航 ──
     def render_top_nav(self):
         page = st.session_state.get("page", "batches")
-        c0, c1, c2, c3, c4 = st.columns([2.4, 1.1, 1.1, 1.1, 1.1])
+        c0, c1, c2, c3, c4, c5 = st.columns([2.1, 1.05, 1.05, 1.05, 1.05, 2.0])
         with c0:
             st.markdown(f"**{APP_VERSION}** · 审视之眼pro")
         nav = [
@@ -54,16 +55,62 @@ class BatchMixin:
                              type="primary" if page == key else "secondary",
                              key=f"nav_{key}"):
                     self._goto_page(key)
+        with c5:
+            self.render_verifier_switcher()
         if page in ("accept", "batch_detail"):
             batch_name = st.session_state.get("current_batch_name", "")
-            left, right = st.columns([1, 5])
+            left, mid = st.columns([1, 5])
             with left:
                 if st.button("← 返回批次台", use_container_width=True, key="nav_back"):
                     self._goto_page("batches")
-            with right:
+            with mid:
                 if batch_name:
                     st.caption(f"当前批次：**{batch_name}**")
+        if page == "accept":
+            current = (st.session_state.get("verifier_name")
+                       or st.session_state.get("operator_name") or "").strip()
+            if not current:
+                st.warning("⚠️ 还没有设置验收员，记录无法归属。请点右上角「👤 验收员」填写姓名。")
         st.divider()
+
+    # ── 验收员（本机绑定，可随时切换）──
+    def render_verifier_switcher(self):
+        """右上角验收员徽章：本机记住，进入批次时自动写入记录。"""
+        current = (st.session_state.get("verifier_name")
+                   or st.session_state.get("operator_name") or "").strip()
+        label = f"👤 验收员：{current or '未设置'}"
+        with st.popover(label, use_container_width=True):
+            st.markdown("**当前验收员**")
+            st.caption("姓名保存在本机，进入批次时自动写入记录名和「验收员」列。")
+            try:
+                names = ledger.known_verifiers()
+            except Exception:
+                names = []
+            if current and current not in names:
+                names.insert(0, current)
+            if names:
+                default = names.index(current) if current in names else 0
+                pick = st.selectbox("常用验收员", names, index=default,
+                                    key="verifier_pick")
+                if st.button("切换为这位验收员", use_container_width=True,
+                             type="primary", key="verifier_pick_btn"):
+                    self._set_verifier(pick)
+            manual = st.text_input("或直接输入姓名", value=current,
+                                   key="verifier_manual",
+                                   placeholder="例如：张三")
+            if st.button("保存姓名", use_container_width=True,
+                         key="verifier_manual_btn"):
+                self._set_verifier(manual)
+            st.caption("也可以到「设置 → 项目与类目设置 → 个人设置」修改。")
+
+    def _set_verifier(self, name):
+        clean = self._sanitize_operator_name(str(name or "")).strip()
+        if not clean:
+            st.warning("验收员姓名不能为空。")
+            return
+        st.session_state.verifier_name = clean
+        self._save_settings()
+        st.rerun()
 
     def _goto_page(self, page):
         st.session_state.page = page
@@ -104,14 +151,20 @@ class BatchMixin:
 
         keyword = st.text_input("搜索批次 / 提交方 / 类目", key="batch_keyword",
                                 placeholder="输入批次名、提交方或类目关键词…")
-        st.caption(f"上次刷新：{ledger.last_scan_text() or '尚未建立索引'}")
+        current_verifier = (st.session_state.get("verifier_name")
+                            or st.session_state.get("operator_name") or "").strip()
+        st.caption(
+            f"当前验收员：**{current_verifier or '未设置'}**　|　"
+            f"上次刷新：{ledger.last_scan_text() or '尚未建立索引'}"
+        )
 
         counts = ledger.counts_by_status(project, side="02")
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("⚪ 未验收", counts.get("未验收", 0))
-        c2.metric("🟡 初验中", counts.get("初验中", 0))
-        c3.metric("🟢 已验收", counts.get("已验收", 0))
-        c4.metric("📦 03 已交付批次", len(ledger.list_batches(project, side="03")))
+        c1.metric("⚪ 未验收", counts.get("未验收", 0), help="02 待验收中还没有开始验收的批次")
+        c2.metric("🟡 初验中", counts.get("初验中", 0), help="已经开始验收、尚未全部完成的批次")
+        c3.metric("🟢 已验收", counts.get("已验收", 0), help="本批编号已全部验收完成的批次")
+        c4.metric("📦 03 已交付批次", len(ledger.list_batches(project, side="03")),
+                  help="03 申请终验中的历史批次（只读）")
 
         batches = ledger.list_batches(project, side=side, status=status, keyword=keyword)
         if not batches:
@@ -120,14 +173,17 @@ class BatchMixin:
 
         rows = []
         for b in batches:
+            total = int(b["total"] or 0)
+            done = total if b["side"] == "03" else int(b["done"] or 0)
             rows.append({
                 "项目": b["project"],
                 "侧": "02 待验收" if b["side"] == "02" else "03 申请终验",
                 "类目": b.get("category") or "—",
                 "提交方": b.get("submitter") or "—",
                 "批次": b["name"],
-                "编号数": b["total"],
-                "已验": b["total"] if b["side"] == "03" else b["done"],
+                "编号数": total,
+                "已验": done,
+                "进度": (done / total) if total else 0.0,
                 "状态": f"{STATUS_ICON.get(b['status'], '')} {b['status']}",
                 "验收员": b.get("verifiers") or "—",
                 "最近更新": _fmt_time(b.get("mtime")),
@@ -137,6 +193,12 @@ class BatchMixin:
             df, use_container_width=True, hide_index=True,
             on_select="rerun", selection_mode="single-row",
             key="batch_table",
+            column_config={
+                "编号数": st.column_config.NumberColumn("编号数", width="small"),
+                "已验": st.column_config.NumberColumn("已验", width="small"),
+                "进度": st.column_config.ProgressColumn(
+                    "进度", min_value=0.0, max_value=1.0, format="percent", width="small"),
+            },
         )
         st.caption("点击任意一行进入批次：02 批次进入验收界面；03 批次为只读历史。")
 
@@ -201,6 +263,16 @@ class BatchMixin:
         st.session_state.current_project = batch["project"]
         st.session_state.current_batch_id = batch["id"]
         st.session_state.current_batch_name = batch["name"]
+
+        # 本机绑定验收员：进入批次时自动带出；旧配置只有操作员名时自动沿用。
+        if (not st.session_state.get("verifier_name")
+                and st.session_state.get("operator_name")):
+            st.session_state.verifier_name = st.session_state.operator_name
+            try:
+                self._save_settings()
+            except Exception:
+                logging.warning("进入批次时自动保存验收员失败", exc_info=True)
+
         st.session_state.show_delivery_confirm = False
         st.session_state._delivery_result = None
         st.session_state.scan_cache_buster += 1
@@ -271,15 +343,16 @@ class BatchMixin:
     def render_id_query(self):
         st.markdown("## 🔍 编号查询")
         st.caption("输入完整编号，查询它落在哪些批次、由谁验收、结果与错误备注。")
-        c1, c2 = st.columns([3, 1])
-        with c1:
-            q = st.text_input("编号", key="id_query_input", placeholder="例如 31124201",
-                              label_visibility="collapsed")
-        with c2:
-            do_query = st.button("查询", use_container_width=True, type="primary", key="id_query_btn")
+        with st.form("id_query_form", border=False):
+            c1, c2 = st.columns([4, 1])
+            with c1:
+                q = st.text_input("编号", key="id_query_input", placeholder="例如 31124201",
+                                  label_visibility="collapsed")
+            with c2:
+                do_query = st.form_submit_button("查询", use_container_width=True, type="primary")
 
-        if do_query and q.strip():
-            st.session_state.id_query_value = q.strip()
+            if do_query and q.strip():
+                st.session_state.id_query_value = q.strip()
         value = st.session_state.get("id_query_value", "").strip()
         if not value:
             return
@@ -290,7 +363,17 @@ class BatchMixin:
             st.warning(f"没有找到编号 {value}。请确认编号完整，或先刷新批次索引。")
             return
 
-        st.markdown(f"### 编号 `{value}`")
+        head_l, head_r = st.columns([4, 1])
+        with head_l:
+            st.markdown(f"### 编号 `{value}`")
+        with head_r:
+            if st.button("清空查询", use_container_width=True, key="id_query_clear"):
+                st.session_state.id_query_value = ""
+                st.rerun()
+        m1, m2, m3 = st.columns(3)
+        m1.metric("验收记录", len(records))
+        m2.metric("涉及批次", len({r["batch_id"] for r in records}))
+        m3.metric("数据落点", len(items))
         if records:
             st.markdown("**验收记录**")
             for r in records:
@@ -361,13 +444,31 @@ class BatchMixin:
         if not stats:
             st.info("还没有验收记录。")
             return
+
+        total_images = sum(int(s["images"] or 0) for s in stats)
+        latest = max((s["last_at"] or "" for s in stats), default="")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("验收员人数", len(stats))
+        m2.metric("验过编号合计", total_images)
+        m3.metric("最近验收", latest[:16] if latest else "—")
+
         df = pd.DataFrame([{
             "验收员": s["verifier"],
             "验过批次": s["batches"],
             "验过编号": s["images"],
             "最近验收": s["last_at"] or "",
         } for s in stats])
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(
+            df, use_container_width=True, hide_index=True,
+            column_config={
+                "验过批次": st.column_config.NumberColumn("验过批次", width="small"),
+                "验过编号": st.column_config.NumberColumn("验过编号", width="small"),
+            },
+        )
+        chart_df = df.set_index("验收员")[["验过编号"]]
+        if len(chart_df) > 1:
+            st.caption("各验收员验过编号数")
+            st.bar_chart(chart_df, height=220)
 
         verifier_names = [s["verifier"] for s in stats]
         current_verifier = st.session_state.get("verifier_name") or st.session_state.get("operator_name") or ""
@@ -515,23 +616,31 @@ class BatchMixin:
     # ── 项目与类目设置 ──
     def render_project_settings(self):
         st.markdown("## ⚙️ 项目与类目设置")
+        st.caption("本机设置只保存在当前电脑；共享盘只读，平台不会删除或移动源数据。")
 
-        st.markdown("### 个人设置")
-        v = st.text_input("验收员姓名", value=st.session_state.get("verifier_name", ""),
-                          key="cfg_verifier_name",
-                          help="写入验收记录 CSV 的「验收员」列；留空沿用操作员名称。")
-        if v != st.session_state.get("verifier_name", ""):
-            st.session_state.verifier_name = v.strip()
-            self._save_settings()
+        with st.container(border=True):
+            st.markdown("### 👤 个人设置")
+            st.caption("验收员姓名保存在本机，进入批次时自动写入记录名和「验收员」列。")
+            v = st.text_input("验收员姓名", value=st.session_state.get("verifier_name", ""),
+                              key="cfg_verifier_name",
+                              help="写入验收记录 CSV 的「验收员」列；留空沿用操作员名称。")
+            if v != st.session_state.get("verifier_name", ""):
+                st.session_state.verifier_name = v.strip()
+                self._save_settings()
+            if not (st.session_state.get("verifier_name")
+                    or st.session_state.get("operator_name")):
+                st.warning("建议先填写验收员姓名，否则记录无法归属。")
 
         config = ledger.load_projects_config()
 
-        st.markdown("### 共享盘位置")
-        c1, c2 = st.columns(2)
-        with c1:
-            source_root = st.text_input("02 待验收根目录", value=config.get("source_root", ""), key="cfg_source_root")
-        with c2:
-            delivery_root = st.text_input("03 申请终验根目录", value=config.get("delivery_root", ""), key="cfg_delivery_root")
+        with st.container(border=True):
+            st.markdown("### 🗂️ 共享盘位置")
+            st.caption("只读取 02 批次并写入验收记录；03 只在用户确认后复制新批次。")
+            c1, c2 = st.columns(2)
+            with c1:
+                source_root = st.text_input("02 待验收根目录", value=config.get("source_root", ""), key="cfg_source_root")
+            with c2:
+                delivery_root = st.text_input("03 申请终验根目录", value=config.get("delivery_root", ""), key="cfg_delivery_root")
 
         st.markdown("### 项目")
         st.caption("每个项目一套类目；停用的项目不会出现在批次台。")
@@ -573,54 +682,61 @@ class BatchMixin:
                 st.error("保存失败。")
 
         st.divider()
-        st.markdown("### 项目类目树")
-        st.caption("类目按项目独立保存；验收时逐级选择，选到叶子类目为止。")
+        st.markdown("### 分类管理（按项目）")
+        st.caption("一级/二级分类按项目独立保存；验收时逐级选择，选到叶子类目为止。")
         enabled_names = [p["name"] for p in new_projects if p.get("enabled")]
         if not enabled_names:
             st.info("请先启用项目。")
             return
-        project = st.selectbox("编辑哪个项目的类目", enabled_names, key="cfg_cat_project")
+        project = st.selectbox("编辑哪个项目的分类", enabled_names, key="cfg_cat_project")
         categories_config = st.session_state.categories_config
         tree = get_project_tree(categories_config, project)
         self._render_category_tree_editor(project, tree, categories_config)
 
     def _render_category_tree_editor(self, project, tree, categories_config):
-        """在项目下增删多级类目。"""
-        import json as _json
-        tree_json = st.text_area(
-            "类目树（JSON，可直接编辑）",
-            value=_json.dumps(tree, ensure_ascii=False, indent=2),
-            height=260,
-            key=f"cfg_cat_json_{project}",
-            help='结构示例：{"一级类目": {"二级类目": {"三级类目": {}}}}；空 {} 表示叶子。',
-        )
-        c1, c2 = st.columns(2)
-        with c1:
-            if st.button("💾 保存类目树", type="primary", use_container_width=True,
-                         key=f"cfg_cat_save_{project}"):
-                try:
-                    parsed = _json.loads(tree_json or "{}")
-                    if not isinstance(parsed, dict):
-                        raise ValueError("顶层必须是对象")
-                    set_project_tree(categories_config, project, parsed)
-                    if save_categories_config(categories_config):
-                        st.session_state.categories_config = categories_config
-                        st.success("✅ 类目树已保存。")
-                        st.rerun()
-                    else:
-                        st.error("保存失败。")
-                except Exception as e:
-                    st.error(f"JSON 格式错误：{e}")
-        with c2:
-            if st.button("📋 从默认类目复制", use_container_width=True,
-                         key=f"cfg_cat_copy_{project}"):
-                set_project_tree(categories_config, project,
-                                 get_project_tree(categories_config, "_默认"))
-                save_categories_config(categories_config)
-                st.session_state.categories_config = categories_config
-                st.rerun()
+        """项目分类编辑：旧版一级/二级界面，另附高级 JSON。"""
+        self._render_category_l1l2_editor(project, tree, categories_config,
+                                          key_prefix="cfgcat")
 
-        leaves = iter_category_leaves(tree)
-        if leaves:
-            st.caption(f"当前共 {len(leaves)} 条叶子类目：")
-            st.code("\n".join(" / ".join(x) for x in leaves[:50]))
+        with st.expander("高级：直接编辑 JSON（可选）", expanded=False):
+            import json as _json
+            fresh_tree = get_project_tree(categories_config, project)
+            tree_json = st.text_area(
+                "类目树（JSON，可直接编辑）",
+                value=_json.dumps(fresh_tree, ensure_ascii=False, indent=2),
+                height=240,
+                key=f"cfg_cat_json_{project}",
+                help='结构示例：{"一级类目": {"二级类目": {"三级类目": {}}}}；空 {} 表示叶子。',
+            )
+            c1, c2 = st.columns(2)
+            with c1:
+                if st.button("💾 保存 JSON", type="primary", use_container_width=True,
+                             key=f"cfg_cat_save_{project}"):
+                    try:
+                        parsed = _json.loads(tree_json or "{}")
+                        if not isinstance(parsed, dict):
+                            raise ValueError("顶层必须是对象")
+                        set_project_tree(categories_config, project, parsed)
+                        if save_categories_config(categories_config):
+                            st.session_state.categories_config = categories_config
+                            self._clear_category_work(project)
+                            st.success("✅ 类目树已保存。")
+                            st.rerun()
+                        else:
+                            st.error("保存失败。")
+                    except Exception as e:
+                        st.error(f"JSON 格式错误：{e}")
+            with c2:
+                if st.button("📋 从默认类目复制", use_container_width=True,
+                             key=f"cfg_cat_copy_{project}"):
+                    set_project_tree(categories_config, project,
+                                     get_project_tree(categories_config, "_默认"))
+                    save_categories_config(categories_config)
+                    st.session_state.categories_config = categories_config
+                    self._clear_category_work(project)
+                    st.rerun()
+
+            leaves = iter_category_leaves(fresh_tree)
+            if leaves:
+                st.caption(f"当前共 {len(leaves)} 条叶子类目：")
+                st.code("\n".join(" / ".join(x) for x in leaves[:50]))

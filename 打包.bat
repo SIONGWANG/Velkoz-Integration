@@ -4,11 +4,11 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 :: ============================================================
-::  开发者工具 — 一键打包 Vel'Koz V1.26.1
-::  生成 Vel'Koz_V1.26.1.zip 发布包
+::  开发者工具 — 一键打包 Vel'Koz V1.26.2
+::  生成 Vel'Koz_V1.26.2.zip 发布包
 :: ============================================================
 
-set "VERSION=1.26.1"
+set "VERSION=1.26.2"
 set "OUTPUT_NAME=Vel'Koz_V%VERSION%"
 set "STAGE_DIR=_package_staging"
 
@@ -85,7 +85,11 @@ if exist "%TARGET%\python\Lib\site-packages\pip" (
 :: 打包 ZIP
 echo [4/4] 生成 ZIP 文件...
 if exist "%OUTPUT_NAME%.zip" del "%OUTPUT_NAME%.zip"
-powershell -Command "Compress-Archive -Path '%STAGE_DIR%\*' -DestinationPath '%OUTPUT_NAME%.zip' -Force"
+:: 先用不含单引号的临时名压缩，避免 Vel'Koz 里的 ' 破坏 PowerShell 字符串
+set "ZIP_TMP=%STAGE_DIR%.zip"
+if exist "%ZIP_TMP%" del "%ZIP_TMP%"
+powershell -Command "Compress-Archive -Path '%STAGE_DIR%\*' -DestinationPath '%ZIP_TMP%' -Force"
+if exist "%ZIP_TMP%" move /y "%ZIP_TMP%" "%OUTPUT_NAME%.zip" >nul
 
 :: 清理暂存目录
 rmdir /s /q "%STAGE_DIR%"

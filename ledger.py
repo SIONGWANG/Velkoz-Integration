@@ -1,5 +1,5 @@
 # ledger.py — 批次台账（本地 SQLite 索引）
-"""1.26.0 数据管理层（1.26.1 增加复制到待终验所需的查询与单批次索引）。
+"""1.26.0 数据管理层（1.26.2 增加验收员列表与记录名查询支持）。
 
 设计原则：
 - 只读扫描共享盘，绝不创建/改名/移动/删除源数据；
@@ -800,6 +800,29 @@ def verifier_stats(project=None):
             args.append(project)
         sql += " GROUP BY r.verifier ORDER BY last_at DESC"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
+    finally:
+        conn.close()
+
+
+def known_verifiers(limit=30):
+    """已知验收员姓名（按最近验收时间倒序），用于本机验收员切换。"""
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """
+            SELECT verifier, MAX(checked_at) AS last_at
+            FROM records
+            WHERE verifier <> ''
+              AND verifier <> '未署名'
+              AND length(verifier) <= 8
+              AND verifier NOT GLOB '*[0-9]*'
+            GROUP BY verifier
+            ORDER BY last_at DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        return [r["verifier"] for r in rows]
     finally:
         conn.close()
 

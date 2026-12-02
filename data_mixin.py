@@ -1,6 +1,7 @@
 # data_mixin.py — 数据/CSV/导航相关方法，提取自 app.py
 import streamlit as st
 import os
+import re
 import time
 import random
 import datetime
@@ -521,12 +522,34 @@ class DataMixin:
 
     # ── 输出路径 ──
 
+    @staticmethod
+    def _safe_filename_token(text, max_len=48):
+        """把批次名等自由文本转成安全的文件名片段。"""
+        s = str(text or "").strip()
+        s = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", s)
+        s = re.sub(r"\s+", " ", s).strip(" ._")
+        if len(s) > max_len:
+            s = s[:max_len].rstrip(" ._")
+        return s
+
     def get_output_prefix(self):
-        """获取输出文件名前缀：{标签}_{操作员}_{日期}"""
+        """获取输出文件名前缀：{标签}_{验收员}_{批次}_{日期}。
+
+        批次验收时自动带上批次名，形成「验收员+批次」的记录名；
+        批次名会做文件名安全处理并截断，避免超过 Windows 路径限制。
+        """
         task_type = st.session_state.get('task_type', '新标')
-        operator = self._active_verifier()
+        verifier = self._active_verifier()
         date_str = datetime.datetime.now().strftime("%Y%m%d")
-        return f"{task_type}_{operator}_{date_str}"
+        verifier_token = self._safe_filename_token(verifier, max_len=24)
+        parts = [task_type, verifier_token]
+        if st.session_state.get('current_batch_id'):
+            batch_token = self._safe_filename_token(
+                st.session_state.get('current_batch_name', ''), max_len=48)
+            if batch_token:
+                parts.append(batch_token)
+        parts.append(date_str)
+        return "_".join(p for p in parts if p)
 
     def get_data_root(self):
         """当前质检数据根目录：优先 root_path（用户加载的任务目录），
