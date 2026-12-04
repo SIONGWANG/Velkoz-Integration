@@ -168,7 +168,7 @@ class SettingsMixin:
                 st.session_state['_settings_load_error'] = str(e)
         return {"layout_width": 80, "layout_height": 85, "view_mode": "四宫格", "root_path": "",
                 "annotator_confirm_enabled": False, "operator_name": "", "verifier_name": "",
-                "task_type": "新标",
+                "task_type": "新标", "theme": "light", "ask_identity_on_startup": True,
                 "textarea_mode": "auto", "textarea_height": 68}
 
     def _save_settings(self):
@@ -200,6 +200,8 @@ class SettingsMixin:
                 "textarea_mode": st.session_state.get('textarea_mode', 'auto'),
                 "textarea_height": st.session_state.get('textarea_height', 68),
                 "textarea_auto_max": st.session_state.get('textarea_auto_max', 400),
+                "theme": st.session_state.get('theme', 'light'),
+                "ask_identity_on_startup": st.session_state.get('ask_identity_on_startup', True),
             }
             # 合并：保留其他模块写入的键（如 image_viewer）
             if "image_viewer" in existing:

@@ -19,6 +19,7 @@ import datetime
 import logging
 
 from utils import BASE_DIR, IMAGE_EXTENSIONS
+import identity
 
 # === 📍 本地索引 ===
 CONFIG_DIR = os.path.join(BASE_DIR, "config")
@@ -30,7 +31,7 @@ DEFAULT_SOURCE_ROOT = r"\\10.10.111.227\美学\lizhiru\库\卢岳-混编项目-1
 DEFAULT_DELIVERY_ROOT = r"\\10.10.111.227\美学\lizhiru\库\卢岳-混编项目-11月\03-申请终验"
 
 # 记录解析逻辑版本：升级后强制重读一次 CSV，避免旧的验收员推断结果残留。
-RECORDS_PARSER_VERSION = "2"
+RECORDS_PARSER_VERSION = "3"
 
 FINAL_RESULTS = {"合格", "修改后合格", "不合格"}
 STATUS_PENDING = "未验收"
@@ -360,6 +361,11 @@ def derive_verifier_name(folder, batch_name=""):
     s = (folder or "").strip()
     if not s:
         return "未署名"
+    # 有名单时只认名单里的姓名，不再按位置猜，避免把批次片段当成验收员。
+    roster = identity.roster_names()
+    if roster:
+        hit = identity.match_name_in_text(s, roster)
+        return hit or "未署名"
     batch_name = (batch_name or "").strip()
     if batch_name:
         if s.startswith(batch_name):
@@ -400,7 +406,9 @@ def parse_records(records_dir, batch_name=""):
                     if not image_id:
                         continue
                     verifier = (row.get("验收员") or "").strip()
-                    if not verifier:
+                    if verifier:
+                        verifier = identity.canonical_name(verifier)
+                    else:
                         verifier = derive_verifier_name(verifier_dir, batch_name)
                     checked_at = (row.get("质检时间") or "").strip()
                     rec = {
@@ -654,27 +662,33 @@ def quick_discover(max_depth=6):
 
 
 # === 📊 查询接口 ===
-def list_batches(project=None, side=None, status=None, keyword=None, include_missing=False):
+def list_batches(project=None, side=None, status=None, keyword=None, include_missing=False,
+                 verifier=None):
     conn = _connect()
     try:
-        sql = "SELECT * FROM batches WHERE 1=1"
+        sql = "SELECT * FROM batches b WHERE 1=1"
         args = []
         if project:
-            sql += " AND project=?"
+            sql += " AND b.project=?"
             args.append(project)
         if side:
-            sql += " AND side=?"
+            sql += " AND b.side=?"
             args.append(side)
         if status:
-            sql += " AND status=?"
+            sql += " AND b.status=?"
             args.append(status)
         if keyword:
-            sql += " AND (name LIKE ? OR submitter LIKE ? OR category LIKE ? OR rel_path LIKE ?)"
+            sql += (" AND (b.name LIKE ? OR b.submitter LIKE ? OR b.category LIKE ?"
+                    " OR b.rel_path LIKE ? OR b.verifiers LIKE ?"
+                    " OR EXISTS (SELECT 1 FROM items i WHERE i.batch_id=b.id AND i.image_id LIKE ?))")
             like = f"%{keyword}%"
-            args.extend([like, like, like, like])
+            args.extend([like, like, like, like, like, like])
+        if verifier:
+            sql += " AND (',' || b.verifiers || ',') LIKE ?"
+            args.append(f"%,{verifier},%")
         if not include_missing:
-            sql += " AND missing=0"
-        sql += " ORDER BY mtime DESC, id DESC"
+            sql += " AND b.missing=0"
+        sql += " ORDER BY b.mtime DESC, b.id DESC"
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
     finally:
         conn.close()
@@ -805,7 +819,8 @@ def verifier_stats(project=None):
 
 
 def known_verifiers(limit=30):
-    """已知验收员姓名（按最近验收时间倒序），用于本机验收员切换。"""
+    """已知验收员姓名：本机名单优先，再补充历史记录里出现过的姓名。"""
+    names = list(identity.roster_names())
     conn = _connect()
     try:
         rows = conn.execute(
@@ -822,7 +837,10 @@ def known_verifiers(limit=30):
             """,
             (int(limit),),
         ).fetchall()
-        return [r["verifier"] for r in rows]
+        for row in rows:
+            if row["verifier"] not in names:
+                names.append(row["verifier"])
+        return names[:int(limit)]
     finally:
         conn.close()
 

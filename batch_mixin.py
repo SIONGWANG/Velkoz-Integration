@@ -1,5 +1,6 @@
 # batch_mixin.py — 1.26.2 批次任务台 / 编号查询 / 验收统计 / 复制到待终验 / 项目设置
 import os
+import json
 import datetime
 import logging
 
@@ -8,6 +9,9 @@ import streamlit as st
 
 import ledger
 import delivery
+import teams
+import identity
+from ui_theme import THEME_LABELS, normalize_theme
 from utils import (
     APP_VERSION, IMAGE_EXTENSIONS,
     get_project_tree, set_project_tree, save_categories_config,
@@ -56,7 +60,14 @@ class BatchMixin:
                              key=f"nav_{key}"):
                     self._goto_page(key)
         with c5:
-            self.render_verifier_switcher()
+            theme_col, verifier_col = st.columns([0.9, 3.1])
+            with theme_col:
+                is_dark = normalize_theme(st.session_state.get("theme")) == "dark"
+                if st.button("☀️" if is_dark else "🌙", key="nav_theme",
+                             help="切换深色 / 浅色", use_container_width=True):
+                    self._toggle_theme()
+            with verifier_col:
+                self.render_verifier_switcher()
         if page in ("accept", "batch_detail"):
             batch_name = st.session_state.get("current_batch_name", "")
             left, mid = st.columns([1, 5])
@@ -109,6 +120,58 @@ class BatchMixin:
             st.warning("验收员姓名不能为空。")
             return
         st.session_state.verifier_name = clean
+        st.session_state._identity_confirmed = True
+        self._save_settings()
+        st.rerun()
+
+    # ── 身份门（启动先确认我是谁）──
+    def _identity_ready(self):
+        name = (st.session_state.get("verifier_name")
+                or st.session_state.get("operator_name") or "").strip()
+        if not name:
+            return False
+        if st.session_state.get("ask_identity_on_startup", True):
+            return bool(st.session_state.get("_identity_confirmed"))
+        return True
+
+    def _confirm_identity(self, name):
+        clean = self._sanitize_operator_name(str(name or "")).strip()
+        if not clean:
+            st.warning("姓名不能为空。")
+            return
+        st.session_state.verifier_name = clean
+        st.session_state._identity_confirmed = True
+        identity.add_verifier(clean)
+        self._save_settings()
+        st.rerun()
+
+    def render_identity_gate(self):
+        st.markdown("## 👋 先确认你是谁")
+        st.caption("验收记录会自动署上你的名字；换人时也可以在这里切换，避免记错人。")
+        roster = identity.load_roster()
+        names = [v["name"] for v in roster.get("verifiers", []) if v.get("active", True)]
+        current = (st.session_state.get("verifier_name")
+                   or st.session_state.get("operator_name") or "").strip()
+        if current and current not in names:
+            names.insert(0, current)
+        if names:
+            default = names.index(current) if current in names else 0
+            pick = st.selectbox("我是", names, index=default, key="gate_pick")
+            if st.button(f"以「{pick}」进入", type="primary",
+                         use_container_width=True, key="gate_enter"):
+                self._confirm_identity(pick)
+        with st.expander("➕ 不在名单里？新增姓名", expanded=not names):
+            new = st.text_input("姓名", key="gate_new_name", placeholder="例如：张三")
+            if st.button("新增并进入", use_container_width=True, key="gate_new_enter"):
+                if str(new or "").strip():
+                    self._confirm_identity(new)
+                else:
+                    st.warning("请输入姓名。")
+        st.caption("名单可在「设置 → 验收员名单」维护，支持导入/导出。")
+
+    def _toggle_theme(self):
+        current = normalize_theme(st.session_state.get("theme"))
+        st.session_state.theme = "light" if current == "dark" else "dark"
         self._save_settings()
         st.rerun()
 
@@ -124,6 +187,36 @@ class BatchMixin:
         st.rerun()
 
     # ── 批次任务台 ──
+    def _verifier_options(self):
+        try:
+            names = ledger.known_verifiers()
+        except Exception:
+            names = []
+        current = (st.session_state.get("verifier_name")
+                   or st.session_state.get("operator_name") or "").strip()
+        if current and current not in names:
+            names.insert(0, current)
+        return names
+
+    def _batch_quick_match(self, batch, quick, current_verifier):
+        if not quick or quick == "全部":
+            return True
+        if quick == "我验收过":
+            return bool(current_verifier) and current_verifier in (batch.get("verifiers") or "")
+        if quick == "未完成":
+            total = int(batch.get("total") or 0)
+            done = int(batch.get("done") or 0)
+            return batch.get("side") == "02" and done < total
+        if quick == "今天更新":
+            try:
+                day = datetime.datetime.fromtimestamp(float(batch.get("mtime") or 0)).date()
+                return day == datetime.date.today()
+            except Exception:
+                return False
+        if quick == "已验收":
+            return batch.get("status") == "已验收"
+        return True
+
     def render_batch_home(self):
         st.markdown("## 📦 批次任务台")
         config = ledger.load_projects_config()
@@ -132,50 +225,137 @@ class BatchMixin:
             st.warning("还没有启用任何项目，请到「设置」里添加项目。")
             return
 
+        teams_config = teams.load_teams_config()
+        team_names = teams.team_names(teams_config)
+
         # 启动提示：只提示，不自动导入
         self._render_startup_notice()
 
-        top = st.columns([1.4, 1.4, 1.4, 1.2])
+        # ── 筛选区 ──
+        top = st.columns([1.25, 1.15, 1.0, 1.0, 1.0, 1.0])
         with top[0]:
-            project = st.selectbox("项目", projects, key="batch_project")
+            project = st.selectbox("项目", ["全部项目"] + projects, key="batch_project")
         with top[1]:
+            team_options = ["全部团队"] + team_names + [teams.UNGROUPED]
+            team_pick = st.selectbox("团队", team_options, key="batch_team")
+        with top[2]:
             side_label = st.selectbox("数据侧", ["全部", "02-待验收", "03-申请终验"], key="batch_side")
             side = {"全部": None, "02-待验收": "02", "03-申请终验": "03"}[side_label]
-        with top[2]:
+        with top[3]:
             status_label = st.selectbox("状态", ["全部", "未验收", "初验中", "已验收"], key="batch_status")
             status = None if status_label == "全部" else status_label
-        with top[3]:
+        with top[4]:
+            verifier_pick = st.selectbox("验收员", ["全部验收员"] + self._verifier_options(),
+                                         key="batch_verifier")
+        with top[5]:
             st.write("")
             if st.button("🔄 刷新批次", use_container_width=True, type="primary", key="refresh_batches"):
-                self._run_refresh([project])
+                self._run_refresh(projects)
 
-        keyword = st.text_input("搜索批次 / 提交方 / 类目", key="batch_keyword",
-                                placeholder="输入批次名、提交方或类目关键词…")
+        search_col, quick_col = st.columns([1.6, 2.4])
+        with search_col:
+            keyword = st.text_input("搜索", key="batch_keyword",
+                                    placeholder="批次名 / 编号 / 提交方 / 类目 / 验收员…",
+                                    label_visibility="collapsed")
+        with quick_col:
+            quick = st.radio("快捷", ["全部", "我验收过", "未完成", "今天更新", "已验收"],
+                             horizontal=True, key="batch_quick", label_visibility="collapsed")
+
         current_verifier = (st.session_state.get("verifier_name")
                             or st.session_state.get("operator_name") or "").strip()
         st.caption(
             f"当前验收员：**{current_verifier or '未设置'}**　|　"
-            f"上次刷新：{ledger.last_scan_text() or '尚未建立索引'}"
+            f"上次刷新：{ledger.last_scan_text() or '尚未建立索引'}　|　"
+            f"团队规则：{len(team_names)} 个"
         )
 
-        counts = ledger.counts_by_status(project, side="02")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("⚪ 未验收", counts.get("未验收", 0), help="02 待验收中还没有开始验收的批次")
-        c2.metric("🟡 初验中", counts.get("初验中", 0), help="已经开始验收、尚未全部完成的批次")
-        c3.metric("🟢 已验收", counts.get("已验收", 0), help="本批编号已全部验收完成的批次")
-        c4.metric("📦 03 已交付批次", len(ledger.list_batches(project, side="03")),
-                  help="03 申请终验中的历史批次（只读）")
+        # ── 取数：先按数据库条件，再按团队/快捷在本地过滤 ──
+        project_filter = None if project == "全部项目" else project
+        verifier_filter = None if verifier_pick == "全部验收员" else verifier_pick
+        batches = ledger.list_batches(project_filter, side=side, status=status,
+                                      keyword=keyword or None, verifier=verifier_filter)
+        teams.apply_teams(batches, teams_config)
+        if team_pick != "全部团队":
+            batches = [b for b in batches if b.get("team") == team_pick]
+        batches = [b for b in batches if self._batch_quick_match(b, quick, current_verifier)]
 
-        batches = ledger.list_batches(project, side=side, status=status, keyword=keyword)
+        # ── 指标 ──
+        counts = ledger.counts_by_status(project_filter, side="02")
+        total_ids = sum(int(b["total"] or 0) for b in batches)
+        done_ids = sum((int(b["total"] or 0) if b["side"] == "03" else int(b["done"] or 0))
+                       for b in batches)
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("📦 当前批次", len(batches), help="当前筛选条件下的批次数")
+        c2.metric("🔢 编号总数", total_ids, help="当前批次里的编号文件夹合计")
+        c3.metric("✅ 已验收", done_ids,
+                  delta=f"{(done_ids / total_ids * 100):.0f}%" if total_ids else None,
+                  help="当前批次里已出验收结果的编号")
+        c4.metric("⚪ 未验收", counts.get("未验收", 0), help="02 待验收中还没开始的批次")
+        c5.metric("🟡 初验中", counts.get("初验中", 0), help="已经开始、尚未全部完成的批次")
+
         if not batches:
-            st.info("当前筛选条件下没有批次。首次使用请点击「刷新批次」建立索引。")
+            st.info("当前筛选条件下没有批次。试试放宽筛选，或点击「刷新批次」建立索引。")
             return
 
+        # ── 视图切换 ──
+        view_col, limit_col = st.columns([2.4, 1.0])
+        with view_col:
+            view = st.radio("视图", ["看板", "表格"], horizontal=True,
+                            key="batch_view", label_visibility="collapsed")
+        with limit_col:
+            per_column = st.selectbox("每栏显示", [12, 24, 48, 200], index=1,
+                                      key="batch_card_limit", label_visibility="collapsed")
+        if view == "表格":
+            self._render_batch_table(batches)
+        else:
+            self._render_batch_board(batches, per_column=int(per_column))
+
+    def _render_batch_board(self, batches, per_column=24):
+        order = ["未验收", "初验中", "已验收"]
+        groups = {s: [b for b in batches if b.get("status") == s] for s in order}
+        for b in batches:
+            if b.get("status") not in groups:
+                groups["已验收"].append(b)
+        cols = st.columns(3)
+        for col, status in zip(cols, order):
+            items = groups.get(status, [])
+            with col:
+                st.markdown(f"**{STATUS_ICON.get(status, '')} {status}**　`{len(items)}`")
+                if not items:
+                    st.caption("暂无批次")
+                    continue
+                for b in items[:per_column]:
+                    self._render_batch_card(b)
+                if len(items) > per_column:
+                    st.caption(f"还有 {len(items) - per_column} 个，请用筛选缩小范围。")
+
+    def _render_batch_card(self, b):
+        total = int(b.get("total") or 0)
+        done = total if b.get("side") == "03" else int(b.get("done") or 0)
+        ratio = (done / total) if total else 0.0
+        with st.container(border=True):
+            st.markdown(f"**{b['name']}**")
+            meta = " · ".join(x for x in [b.get("team"), b.get("category"), b.get("submitter")] if x)
+            if meta:
+                st.caption(meta)
+            st.progress(min(max(ratio, 0.0), 1.0), text=f"{done} / {total}")
+            st.caption(f"验收员：{b.get('verifiers') or '—'}　|　更新：{_fmt_time(b.get('mtime'))}")
+            if b.get("side") == "03":
+                label, btn_type = "查看详情", "secondary"
+            elif b.get("status") == "未验收":
+                label, btn_type = "开始验收", "primary"
+            else:
+                label, btn_type = "继续验收", "primary"
+            if st.button(label, key=f"batch_open_{b['id']}", use_container_width=True, type=btn_type):
+                self._open_batch(b)
+
+    def _render_batch_table(self, batches):
         rows = []
         for b in batches:
             total = int(b["total"] or 0)
             done = total if b["side"] == "03" else int(b["done"] or 0)
             rows.append({
+                "团队": b.get("team") or teams.UNGROUPED,
                 "项目": b["project"],
                 "侧": "02 待验收" if b["side"] == "02" else "03 申请终验",
                 "类目": b.get("category") or "—",
@@ -630,6 +810,80 @@ class BatchMixin:
             if not (st.session_state.get("verifier_name")
                     or st.session_state.get("operator_name")):
                 st.warning("建议先填写验收员姓名，否则记录无法归属。")
+            ask = st.checkbox("每次启动都先确认身份（多人共用电脑时建议开启）",
+                              value=bool(st.session_state.get("ask_identity_on_startup", True)),
+                              key="cfg_ask_identity")
+            if ask != st.session_state.get("ask_identity_on_startup", True):
+                st.session_state.ask_identity_on_startup = ask
+                self._save_settings()
+
+        with st.container(border=True):
+            st.markdown("### 👥 验收员名单")
+            st.caption("名单保存在本机，可导入/导出；启动确认身份和切换验收员时都从这里选。")
+            roster = identity.load_roster()
+            rows = roster.get("verifiers", [])
+            new_rows = []
+            for i, v in enumerate(rows):
+                c1, c2, c3 = st.columns([1.4, 2.0, 0.7])
+                with c1:
+                    nm = st.text_input(f"验收员 {i+1}", value=v["name"], key=f"cfg_ver_name_{i}",
+                                       label_visibility="collapsed", placeholder="姓名")
+                with c2:
+                    tm = st.text_input("团队", value=v.get("team", ""), key=f"cfg_ver_team_{i}",
+                                       label_visibility="collapsed", placeholder="所属团队（可选）")
+                with c3:
+                    keep = st.checkbox("启用", value=v.get("active", True), key=f"cfg_ver_keep_{i}")
+                if keep and nm.strip():
+                    new_rows.append({"name": nm.strip(), "team": tm.strip(), "active": True})
+            cadd, cimp = st.columns(2)
+            with cadd:
+                add_name = st.text_input("新增验收员", key="cfg_new_ver", placeholder="姓名")
+                if st.button("添加验收员", key="cfg_add_ver") and add_name.strip():
+                    if add_name.strip() not in [r["name"] for r in new_rows]:
+                        new_rows.append({"name": add_name.strip(), "team": "", "active": True})
+                        identity.save_roster({"verifiers": new_rows})
+                        st.rerun()
+            with cimp:
+                st.caption("从历史验收记录补充名单")
+                if st.button("导入历史验收员", key="cfg_import_known"):
+                    known = ledger.known_verifiers()
+                    existing = {r["name"] for r in new_rows}
+                    for n in known:
+                        if n not in existing:
+                            new_rows.append({"name": n, "team": "", "active": True})
+                    identity.save_roster({"verifiers": new_rows})
+                    st.rerun()
+            if st.button("💾 保存验收员名单", type="primary", key="cfg_save_verifiers"):
+                if identity.save_roster({"verifiers": new_rows}):
+                    st.success("✅ 验收员名单已保存。")
+                    st.rerun()
+                else:
+                    st.error("保存失败。")
+            up = st.file_uploader("导入名单 JSON", type=["json"], key="cfg_ver_upload")
+            if up is not None:
+                try:
+                    identity.save_roster(json.loads(up.read().decode("utf-8")))
+                    st.success("已导入验收员名单。")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"导入失败：{e}")
+            st.download_button(
+                "导出名单 JSON",
+                data=json.dumps(identity.load_roster(), ensure_ascii=False, indent=2),
+                file_name="verifiers.json", mime="application/json", key="cfg_ver_download",
+            )
+
+        with st.container(border=True):
+            st.markdown("### 🎨 外观")
+            st.caption("深色 / 浅色可随时切换，保存在本机。")
+            current_theme = normalize_theme(st.session_state.get("theme"))
+            pick = st.radio("主题", ["浅色", "深色"],
+                            index=0 if current_theme == "light" else 1,
+                            horizontal=True, key="cfg_theme")
+            if (pick == "深色") != (current_theme == "dark"):
+                st.session_state.theme = "dark" if pick == "深色" else "light"
+                self._save_settings()
+                st.rerun()
 
         config = ledger.load_projects_config()
 
@@ -680,6 +934,42 @@ class BatchMixin:
                 st.rerun()
             else:
                 st.error("保存失败。")
+
+        with st.container(border=True):
+            st.markdown("### 👥 团队管理")
+            st.caption("自定义团队名 + 匹配规则（关键词，逗号分隔；正则用 re: 开头），"
+                       "按顺序匹配批次路径/名称/提交方；不命中的归入「未分组」。")
+            teams_config = teams.load_teams_config()
+            team_rows = teams_config.get("teams", [])
+            new_teams = []
+            for i, t in enumerate(team_rows):
+                c1, c2, c3 = st.columns([1.2, 3.0, 0.7])
+                with c1:
+                    name = st.text_input(f"团队 {i+1}", value=t["name"], key=f"cfg_team_name_{i}",
+                                         label_visibility="collapsed", placeholder="团队名")
+                with c2:
+                    pat = st.text_input("匹配规则", value=", ".join(t.get("patterns", [])),
+                                        key=f"cfg_team_pat_{i}", label_visibility="collapsed",
+                                        placeholder="关键词，逗号分隔；正则用 re: 开头")
+                with c3:
+                    keep = st.checkbox("启用", value=True, key=f"cfg_team_keep_{i}")
+                if keep and name.strip():
+                    new_teams.append({"name": name.strip(), "patterns": pat})
+            with st.expander("➕ 新增团队"):
+                n_name = st.text_input("团队名", key="cfg_new_team_name")
+                n_pat = st.text_input("匹配规则", key="cfg_new_team_pat",
+                                      placeholder="例如：卢岳, re:卢岳.*11月")
+                if st.button("添加团队", key="cfg_add_team") and n_name.strip():
+                    if n_name.strip() not in [t["name"] for t in new_teams]:
+                        new_teams.append({"name": n_name.strip(), "patterns": n_pat})
+                        teams.save_teams_config({"teams": new_teams})
+                        st.rerun()
+            if st.button("💾 保存团队设置", type="primary", key="cfg_save_teams"):
+                if teams.save_teams_config({"teams": new_teams}):
+                    st.success("✅ 团队设置已保存。")
+                    st.rerun()
+                else:
+                    st.error("保存失败。")
 
         st.divider()
         st.markdown("### 分类管理（按项目）")

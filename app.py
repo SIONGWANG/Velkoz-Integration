@@ -11,6 +11,7 @@ from utils import (
 )
 
 from css_styles import MAIN_CSS, STATUS_BUTTON_JS, build_textarea_auto_js
+from ui_theme import theme_css, normalize_theme
 from disk_io import load_qa_report
 from data_mixin import DataMixin
 from viewer import get_sync_manager
@@ -87,6 +88,10 @@ class AcceptanceApp(DataMixin, SettingsMixin, ExportMixin, ZoneAMixin, ZoneBMixi
             st.session_state.operator_name = settings.get('operator_name', "")
         if 'verifier_name' not in st.session_state:
             st.session_state.verifier_name = settings.get('verifier_name', "")
+        if 'theme' not in st.session_state:
+            st.session_state.theme = normalize_theme(settings.get('theme', 'light'))
+        if 'ask_identity_on_startup' not in st.session_state:
+            st.session_state.ask_identity_on_startup = settings.get('ask_identity_on_startup', True)
 
         if 'task_type' not in st.session_state:
             st.session_state.task_type = settings.get('task_type', "新标")
@@ -133,7 +138,13 @@ class AcceptanceApp(DataMixin, SettingsMixin, ExportMixin, ZoneAMixin, ZoneBMixi
         except Exception:
             pass
 
-        st.markdown(MAIN_CSS + STATUS_BUTTON_JS, unsafe_allow_html=True)
+        st.markdown(MAIN_CSS + theme_css(st.session_state.get('theme', 'light')) + STATUS_BUTTON_JS,
+                    unsafe_allow_html=True)
+
+        # 1.27.0 身份门：启动先确认我是谁
+        if not self._identity_ready():
+            self.render_identity_gate()
+            return
 
         # 1.26.0 顶部导航与页面路由
         self.render_top_nav()
