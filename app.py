@@ -152,6 +152,9 @@ class AcceptanceApp(DataMixin, SettingsMixin, ExportMixin, ZoneAMixin, ZoneBMixi
         if page == "batches":
             self.render_batch_home()
             return
+        if page == "inbox":
+            self.render_inbox()
+            return
         if page == "batch_detail":
             self.render_batch_detail()
             return

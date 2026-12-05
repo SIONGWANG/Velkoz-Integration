@@ -181,7 +181,10 @@ def _ensure_schema(conn):
         records_sig TEXT DEFAULT '',
         scanned_at TEXT,
         missing INTEGER DEFAULT 0,
-        linked_batch_id INTEGER
+        linked_batch_id INTEGER,
+        confirmed INTEGER NOT NULL DEFAULT 1,
+        confirmed_at TEXT DEFAULT '',
+        confirmed_by TEXT DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS items (
         batch_id INTEGER NOT NULL,
@@ -193,6 +196,11 @@ def _ensure_schema(conn):
         note TEXT,
         checked_at TEXT,
         record_path TEXT,
+        PRIMARY KEY (batch_id, image_id)
+    );
+    CREATE TABLE IF NOT EXISTS excluded_items (
+        batch_id INTEGER NOT NULL,
+        image_id TEXT NOT NULL,
         PRIMARY KEY (batch_id, image_id)
     );
     CREATE TABLE IF NOT EXISTS records (
@@ -219,6 +227,16 @@ def _ensure_schema(conn):
     CREATE INDEX IF NOT EXISTS idx_records_image ON records(image_id);
     CREATE INDEX IF NOT EXISTS idx_records_batch ON records(batch_id);
     """)
+    # 1.27.0 待确认收件箱：老库补列，已有批次默认视为已确认。
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(batches)")}
+    for col, ddl in (
+        ("confirmed", "INTEGER NOT NULL DEFAULT 1"),
+        ("confirmed_at", "TEXT DEFAULT ''"),
+        ("confirmed_by", "TEXT DEFAULT ''"),
+    ):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE batches ADD COLUMN {col} {ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_batches_confirmed ON batches(confirmed, missing)")
     conn.commit()
 
 
@@ -552,8 +570,8 @@ def _upsert_batch(cur, project, side, root, batch_path, incremental):
     if is_new:
         cur.execute("""INSERT INTO batches
             (project, side, path, rel_path, name, submitter, category, total, done, status,
-             verifiers, mtime, records_sig, scanned_at, missing)
-            VALUES (?,?,?,?,?,?,?,0,0,?,?,?,?,?,0)""",
+             verifiers, mtime, records_sig, scanned_at, missing, confirmed)
+            VALUES (?,?,?,?,?,?,?,0,0,?,?,?,?,?,0,0)""",
                     (project, side, batch_path, rel_path, name, submitter, category,
                      STATUS_PENDING, "", mtime, "", _now_text()))
         batch_id = cur.lastrowid
@@ -584,8 +602,13 @@ def _write_records(cur, batch_id, side, items, records_dir, batch_name):
         if old is None or (rec.get("checked_at") or "") >= (old.get("checked_at") or ""):
             latest[image_id] = rec
 
-    total = len(items)
-    done = sum(1 for iid, _p in items if (latest.get(iid) or {}).get("result") in FINAL_RESULTS)
+    # 用户在确认导入时排除的编号不计入批次总数/进度。
+    excluded = {row[0] for row in cur.execute(
+        "SELECT image_id FROM excluded_items WHERE batch_id=?", (batch_id,))}
+    active = [(iid, p) for iid, p in items if str(iid) not in excluded]
+
+    total = len(active)
+    done = sum(1 for iid, _p in active if (latest.get(iid) or {}).get("result") in FINAL_RESULTS)
     verifiers = sorted({r["verifier"] for r in recs.values() if r.get("verifier")})
 
     cur.executemany(
@@ -600,7 +623,7 @@ def _write_records(cur, batch_id, side, items, records_dir, batch_name):
     )
 
     # 编号行补上最新结果，方便编号查询
-    for iid, _path in items:
+    for iid, _path in active:
         rec = latest.get(iid)
         if rec:
             cur.execute("""UPDATE items SET result=?, verifier=?, note=?, checked_at=?, record_path=?
@@ -612,6 +635,15 @@ def _write_records(cur, batch_id, side, items, records_dir, batch_name):
                    WHERE id=?""",
                 (total, done, compute_status(side, total, done), ",".join(verifiers),
                  _records_signature(records_dir), batch_id))
+
+    # 已有验收记录（或 03 历史批次）自动入库，不需要用户确认。
+    if recs or side == "03":
+        cur.execute("""UPDATE batches SET confirmed=1,
+                       confirmed_at=CASE WHEN IFNULL(confirmed_at,'')='' THEN ? ELSE confirmed_at END,
+                       confirmed_by=CASE WHEN IFNULL(confirmed_by,'')='' THEN ? ELSE confirmed_by END
+                       WHERE id=? AND confirmed=0""",
+                    (_now_text(), "自动：已有验收记录", batch_id))
+    return len(recs)
 
 
 def _mark_missing(cur, root, side, found_paths):
@@ -633,6 +665,8 @@ def _link_delivery_batches(cur):
             JOIN items i2 ON i2.image_id = i3.image_id
             JOIN batches b2 ON b2.id = i2.batch_id AND b2.side = '02'
             WHERE i3.batch_id = ?
+              AND NOT EXISTS (SELECT 1 FROM excluded_items e
+                              WHERE e.batch_id=i3.batch_id AND e.image_id=i3.image_id)
             GROUP BY i2.batch_id
             ORDER BY c DESC LIMIT 1
         """, (row["id"],)).fetchone()
@@ -663,11 +697,13 @@ def quick_discover(max_depth=6):
 
 # === 📊 查询接口 ===
 def list_batches(project=None, side=None, status=None, keyword=None, include_missing=False,
-                 verifier=None):
+                 verifier=None, include_pending=False):
     conn = _connect()
     try:
         sql = "SELECT * FROM batches b WHERE 1=1"
         args = []
+        if not include_pending:
+            sql += " AND b.confirmed=1"
         if project:
             sql += " AND b.project=?"
             args.append(project)
@@ -694,6 +730,83 @@ def list_batches(project=None, side=None, status=None, keyword=None, include_mis
         conn.close()
 
 
+def list_pending_batches(project=None):
+    """待确认收件箱：已扫描到、但用户还没确认导入的新批次。"""
+    conn = _connect()
+    try:
+        sql = "SELECT * FROM batches WHERE confirmed=0 AND missing=0"
+        args = []
+        if project:
+            sql += " AND project=?"
+            args.append(project)
+        sql += " ORDER BY scanned_at DESC, mtime DESC, id DESC"
+        return [dict(r) for r in conn.execute(sql, args).fetchall()]
+    finally:
+        conn.close()
+
+
+def count_pending():
+    conn = _connect()
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM batches WHERE confirmed=0 AND missing=0").fetchone()
+        return int(row["c"] if row else 0)
+    finally:
+        conn.close()
+
+
+def excluded_item_ids(batch_id):
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT image_id FROM excluded_items WHERE batch_id=?", (batch_id,)).fetchall()
+        return {str(r["image_id"]) for r in rows}
+    finally:
+        conn.close()
+
+
+def _recount_batch(cur, batch_id):
+    """按排除编号后的实际编号重算 total / done / status。"""
+    row = cur.execute("SELECT side FROM batches WHERE id=?", (batch_id,)).fetchone()
+    if not row:
+        return
+    excluded = {r[0] for r in cur.execute(
+        "SELECT image_id FROM excluded_items WHERE batch_id=?", (batch_id,))}
+    rows = cur.execute("SELECT image_id, result FROM items WHERE batch_id=?",
+                       (batch_id,)).fetchall()
+    active = [r for r in rows if str(r["image_id"]) not in excluded]
+    total = len(active)
+    done = sum(1 for r in active if (r["result"] or "") in FINAL_RESULTS)
+    cur.execute("UPDATE batches SET total=?, done=?, status=? WHERE id=?",
+                (total, done, compute_status(row["side"], total, done), batch_id))
+
+
+def confirm_batch(batch_id, excluded_ids=None, by=""):
+    """确认导入一个批次；excluded_ids 里的编号不纳入系统。"""
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        row = cur.execute("SELECT id FROM batches WHERE id=?", (batch_id,)).fetchone()
+        if not row:
+            return None
+        clean = []
+        for x in excluded_ids or []:
+            x = str(x or "").strip()
+            if x and x not in clean:
+                clean.append(x)
+        cur.execute("DELETE FROM excluded_items WHERE batch_id=?", (batch_id,))
+        cur.executemany("INSERT OR IGNORE INTO excluded_items(batch_id, image_id) VALUES (?,?)",
+                        [(batch_id, x) for x in clean])
+        _recount_batch(cur, batch_id)
+        cur.execute("""UPDATE batches SET confirmed=1, confirmed_at=?, confirmed_by=?
+                       WHERE id=?""", (_now_text(), by or "本机", batch_id))
+        conn.commit()
+        updated = cur.execute("SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()
+        return dict(updated) if updated else None
+    finally:
+        conn.close()
+
+
 def get_batch(batch_id):
     conn = _connect()
     try:
@@ -715,8 +828,14 @@ def get_batch_by_path(path):
 def get_batch_items(batch_id):
     conn = _connect()
     try:
-        rows = conn.execute("""SELECT image_id, folder, result, verifier, note, checked_at, record_path
-                               FROM items WHERE batch_id=? ORDER BY image_id""", (batch_id,)).fetchall()
+        rows = conn.execute("""SELECT i.image_id, i.folder, i.result, i.verifier, i.note,
+                                      i.checked_at, i.record_path
+                               FROM items i
+                               WHERE i.batch_id=?
+                                 AND NOT EXISTS (SELECT 1 FROM excluded_items e
+                                                 WHERE e.batch_id=i.batch_id
+                                                   AND e.image_id=i.image_id)
+                               ORDER BY i.image_id""", (batch_id,)).fetchall()
         return [dict(r) for r in rows]
     finally:
         conn.close()
@@ -727,10 +846,12 @@ def get_qualified_items(batch_id):
     conn = _connect()
     try:
         rows = conn.execute("""
-            SELECT image_id, folder, result, verifier, checked_at
-            FROM items
-            WHERE batch_id=? AND result IN ('合格', '修改后合格')
-            ORDER BY image_id
+            SELECT i.image_id, i.folder, i.result, i.verifier, i.checked_at
+            FROM items i
+            WHERE i.batch_id=? AND i.result IN ('合格', '修改后合格')
+              AND NOT EXISTS (SELECT 1 FROM excluded_items e
+                              WHERE e.batch_id=i.batch_id AND e.image_id=i.image_id)
+            ORDER BY i.image_id
         """, (batch_id,)).fetchall()
         return [dict(r) for r in rows]
     finally:
@@ -760,7 +881,7 @@ def query_id(image_id):
             SELECT r.*, b.project, b.side, b.name AS batch_name, b.path AS batch_path,
                    b.status AS batch_status, b.rel_path
             FROM records r JOIN batches b ON b.id = r.batch_id
-            WHERE r.image_id = ?
+            WHERE r.image_id = ? AND b.confirmed=1
             ORDER BY (r.checked_at IS NULL), r.checked_at DESC
         """, (image_id,)).fetchall()
         return [dict(r) for r in rows]
@@ -789,7 +910,9 @@ def query_item_anywhere(image_id):
             SELECT i.*, b.project, b.side, b.name AS batch_name, b.path AS batch_path,
                    b.status AS batch_status, b.rel_path
             FROM items i JOIN batches b ON b.id = i.batch_id
-            WHERE i.image_id = ? AND b.missing = 0
+            WHERE i.image_id = ? AND b.missing = 0 AND b.confirmed = 1
+              AND NOT EXISTS (SELECT 1 FROM excluded_items e
+                              WHERE e.batch_id=i.batch_id AND e.image_id=i.image_id)
             ORDER BY b.mtime DESC
         """, (image_id,)).fetchall()
         return [dict(r) for r in rows]
@@ -807,6 +930,7 @@ def verifier_stats(project=None):
                    MAX(r.checked_at) AS last_at
             FROM records r JOIN batches b ON b.id = r.batch_id
             WHERE r.verifier <> ''
+              AND b.confirmed=1
         """
         args = []
         if project:
@@ -852,7 +976,7 @@ def verifier_batches(verifier, project=None):
             SELECT b.*, COUNT(DISTINCT r.image_id) AS verified,
                    MAX(r.checked_at) AS last_at
             FROM records r JOIN batches b ON b.id = r.batch_id
-            WHERE r.verifier = ?
+            WHERE r.verifier = ? AND b.confirmed=1
         """
         args = [verifier]
         if project:
@@ -867,7 +991,7 @@ def verifier_batches(verifier, project=None):
 def counts_by_status(project=None, side=None):
     conn = _connect()
     try:
-        sql = "SELECT status, COUNT(*) AS c FROM batches WHERE missing=0"
+        sql = "SELECT status, COUNT(*) AS c FROM batches WHERE missing=0 AND confirmed=1"
         args = []
         if project:
             sql += " AND project=?"

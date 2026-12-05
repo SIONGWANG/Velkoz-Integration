@@ -45,8 +45,13 @@ class BatchMixin:
     # ── 顶部导航 ──
     def render_top_nav(self):
         page = st.session_state.get("page", "batches")
+        try:
+            pending_n = ledger.count_pending()
+        except Exception:
+            pending_n = 0
         with st.container(key="top_nav"):
-            c0, c1, c2, c3, c4, c5 = st.columns([1.75, 1.0, 1.0, 1.0, 0.72, 2.05])
+            c0, c1, c2, c3, c4, c5, c6 = st.columns(
+                [1.62, 0.92, 0.92, 0.92, 0.92, 0.62, 2.08])
             with c0:
                 st.markdown(
                     f'<div class="vk-brand"><b>审视之眼pro</b>'
@@ -55,17 +60,18 @@ class BatchMixin:
                 )
             nav = [
                 ("📦 批次台", "batches"),
+                (f"📥 待确认 {pending_n}" if pending_n else "📥 待确认", "inbox"),
                 ("🔍 编号查询", "query"),
                 ("📊 验收统计", "stats"),
                 ("⚙️ 设置", "settings"),
             ]
-            for col, (label, key) in zip((c1, c2, c3, c4), nav):
+            for col, (label, key) in zip((c1, c2, c3, c4, c5), nav):
                 with col:
                     if st.button(label, use_container_width=True,
                                  type="primary" if page == key else "secondary",
                                  key=f"nav_{key}"):
                         self._goto_page(key)
-            with c5:
+            with c6:
                 theme_col, verifier_col = st.columns([0.55, 2.45])
                 with theme_col:
                     is_dark = normalize_theme(st.session_state.get("theme")) == "dark"
@@ -186,7 +192,7 @@ class BatchMixin:
 
     def _goto_page(self, page):
         st.session_state.page = page
-        if page in ("batches", "query", "stats", "settings"):
+        if page in ("batches", "inbox", "query", "stats", "settings"):
             st.session_state.current_id = None
             st.session_state.data_groups = []
             st.session_state.current_batch_id = None
@@ -239,6 +245,22 @@ class BatchMixin:
 
         # 启动提示：只提示，不自动导入
         self._render_startup_notice()
+
+        # 待确认收件箱提醒：未确认的新批次不会出现在下面。
+        try:
+            pending_n = ledger.count_pending()
+        except Exception:
+            pending_n = 0
+        if pending_n:
+            with st.container(border=True, key="pending_banner"):
+                bc1, bc2 = st.columns([5, 1])
+                with bc1:
+                    st.markdown(f"**📥 {pending_n} 个新批次待确认**")
+                    st.caption("确认导入后才会进入批次台；已有验收记录的批次会自动入库。")
+                with bc2:
+                    if st.button("去确认导入", type="primary",
+                                 use_container_width=True, key="go_inbox"):
+                        self._goto_page("inbox")
 
         # ── 筛选区 ──
         top = st.columns([1.25, 1.15, 1.0, 1.0, 1.0, 1.0])
@@ -319,6 +341,65 @@ class BatchMixin:
             self._render_batch_table(batches)
         else:
             self._render_batch_board(batches, per_column=int(per_column))
+
+    # ── 待确认收件箱 ──
+    def render_inbox(self):
+        st.markdown("## 📥 待确认收件箱")
+        st.caption("扫描到的新批次先放在这里。确认导入后才会进入批次台；"
+                   "已有验收记录的批次会自动入库，不需要确认。")
+
+        pending = ledger.list_pending_batches()
+        if not pending:
+            st.success("🎉 没有待确认批次。刷新批次后，新批次会先进入这里。")
+            return
+
+        total_ids = sum(int(b.get("total") or 0) for b in pending)
+        projects = sorted({b.get("project") for b in pending if b.get("project")})
+        m1, m2, m3 = st.columns(3)
+        m1.metric("📥 待确认批次", len(pending))
+        m2.metric("🔢 待确认编号", total_ids)
+        m3.metric("🗂️ 涉及项目", len(projects))
+
+        current = (st.session_state.get("verifier_name")
+                   or st.session_state.get("operator_name") or "").strip()
+        for b in pending:
+            self._render_pending_batch(b, current)
+
+    def _render_pending_batch(self, b, current_verifier):
+        side_label = "02 待验收" if b.get("side") == "02" else "03 申请终验"
+        meta = " · ".join(str(x) for x in
+                          [b.get("project"), side_label, b.get("category"),
+                           b.get("submitter")] if x)
+        items = ledger.get_batch_items(b["id"])
+        ids = [it["image_id"] for it in items]
+        with st.container(border=True, key=f"pending_{b['id']}"):
+            st.markdown(f"#### {html.escape(str(b.get('name') or ''))}")
+            st.caption(meta)
+            st.caption(f"路径：{b.get('path')}　|　发现："
+                       f"{b.get('scanned_at') or _fmt_time(b.get('mtime'))}")
+            st.write(f"共 **{len(ids)}** 个编号")
+            excluded = []
+            with st.expander("排除个别编号（默认全部导入）", expanded=False):
+                if ids:
+                    excluded = st.multiselect(
+                        "这些编号不导入", ids, key=f"inbox_exclude_{b['id']}",
+                        placeholder="默认全部导入；选择要排除的编号")
+                else:
+                    st.caption("这个批次下没有识别到编号文件夹；仍可确认导入（统计为 0 个编号）。")
+            keep = max(len(ids) - len(excluded), 0)
+            c1, c2 = st.columns([1, 3])
+            with c1:
+                if st.button("✅ 确认导入", type="primary", use_container_width=True,
+                             key=f"inbox_confirm_{b['id']}"):
+                    ledger.confirm_batch(b["id"], excluded_ids=excluded,
+                                         by=current_verifier)
+                    st.success(f"已导入「{b.get('name')}」，排除 {len(excluded)} 个编号。")
+                    st.rerun()
+            with c2:
+                if excluded:
+                    st.caption(f"将导入 {keep} 个编号，排除 {len(excluded)} 个。")
+                else:
+                    st.caption("整批导入。")
 
     def _render_batch_board(self, batches, per_column=24):
         order = ["未验收", "初验中", "已验收"]
@@ -435,7 +516,8 @@ class BatchMixin:
         if new_batches:
             names = "、".join(os.path.basename(x["path"]) for x in new_batches[:5])
             more = f" 等 {len(new_batches)} 个" if len(new_batches) > 5 else ""
-            st.info(f"🔔 发现 {len(new_batches)} 个新批次：{names}{more}。点击「刷新批次」后才会纳入。")
+            st.info(f"🔔 发现 {len(new_batches)} 个新批次：{names}{more}。"
+                    "点击「刷新批次」后会先进入待确认收件箱。")
 
     def _run_refresh(self, projects):
         with st.status("正在刷新批次索引…", expanded=True) as status:
@@ -445,7 +527,14 @@ class BatchMixin:
             stats = ledger.refresh(projects=projects, progress=progress)
             status.update(label="刷新完成", state="complete", expanded=False)
         st.session_state.startup_new_batches = []
-        msg = f"✅ 刷新完成：新增 {stats['new']}，更新 {stats['updated']}，跳过 {stats['skipped']}"
+        try:
+            pending_n = ledger.count_pending()
+        except Exception:
+            pending_n = 0
+        msg = (f"✅ 刷新完成：新增 {stats['new']}，更新 {stats['updated']}，"
+               f"跳过 {stats['skipped']}")
+        if pending_n:
+            msg += f"；待确认 {pending_n} 个（已进入收件箱）"
         if stats["errors"]:
             msg += f"，异常 {len(stats['errors'])}"
         st.success(msg)
@@ -494,6 +583,12 @@ class BatchMixin:
             path, st.session_state.scan_cache_buster,
             rules_json=__import__("json").dumps(st.session_state.scan_rules, sort_keys=True, ensure_ascii=False),
         )
+        try:
+            excluded = ledger.excluded_item_ids(batch["id"])
+        except Exception:
+            excluded = set()
+        if excluded:
+            scanned = [g for g in scanned if str(g.get("id")) not in excluded]
         if not scanned:
             st.error("这个批次下没有找到可验收的编号文件夹（可能仍在解压，或编号规则不匹配）。")
             return
