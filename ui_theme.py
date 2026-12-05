@@ -69,6 +69,29 @@ div[data-testid="stFormSubmitButton"] button {
 }
 div[data-testid="stFormSubmitButton"] button:hover { background: #115e59 !important; }
 
+/* 下载 / 上传等不在 stButton 容器里的通用按钮 */
+button[data-testid="stBaseButton-secondary"]:not([data-status]),
+div[data-testid="stDownloadButton"] button {
+    background: #16223a !important; color: #cbd5e1 !important;
+    border: 1px solid #24334a !important;
+}
+button[data-testid="stBaseButton-secondary"]:not([data-status]):hover,
+div[data-testid="stDownloadButton"] button:hover {
+    background: #1c2b47 !important; border-color: #2dd4bf !important; color: #e6edf7 !important;
+}
+
+/* 文件上传区 */
+section[data-testid="stFileUploaderDropzone"] {
+    background: #0e1727 !important;
+    border: 1px dashed #24334a !important;
+    border-radius: 8px !important;
+}
+div[data-testid="stFileUploaderDropzoneInstructions"] div,
+div[data-testid="stFileUploaderDropzoneInstructions"] span,
+div[data-testid="stFileUploaderDropzoneInstructions"] small {
+    color: #8b9bb4 !important;
+}
+
 /* 验收员下拉按钮（st.popover） */
 div[data-testid="stPopover"] button {
     background: #16223a !important;
@@ -87,11 +110,25 @@ div[data-baseweb="textarea"], textarea, input {
     background: #0e1727 !important; color: #e6edf7 !important; border-color: #24334a !important;
 }
 div[data-baseweb="select"] svg { color: #8b9bb4 !important; }
+input::placeholder, textarea::placeholder { color: #6f8099 !important; opacity: 1 !important; }
 div[data-baseweb="popover"] { background: #111a2e !important; }
 div[data-baseweb="menu"] { background: #111a2e !important; }
 div[data-baseweb="menu"] li { color: #e6edf7 !important; }
 
 /* ── Pills / 分段控件 ── */
+button[kind="pills"] {
+    background: #16223a !important; color: #cbd5e1 !important;
+    border: 1px solid #24334a !important;
+}
+button[kind="pills"]:hover {
+    background: #1c2b47 !important; border-color: #2dd4bf !important; color: #e6edf7 !important;
+}
+button[kind="pills"] p { color: #cbd5e1 !important; }
+button[kind="pillsActive"] {
+    background: rgba(45, 212, 191, .14) !important; color: #5eead4 !important;
+    border: 1px solid #2dd4bf !important;
+}
+button[kind="pillsActive"] p { color: #5eead4 !important; }
 div[data-testid="stPills"] > button, div[data-testid="stPills"] > label,
 div[data-testid="stSegmentedControl"] > * {
     background: #16223a !important; color: #cbd5e1 !important; border-color: transparent !important;
