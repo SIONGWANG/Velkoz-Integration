@@ -1,6 +1,7 @@
 # batch_mixin.py — 1.26.2 批次任务台 / 编号查询 / 验收统计 / 复制到待终验 / 项目设置
 import os
 import json
+import html
 import datetime
 import logging
 
@@ -44,30 +45,35 @@ class BatchMixin:
     # ── 顶部导航 ──
     def render_top_nav(self):
         page = st.session_state.get("page", "batches")
-        c0, c1, c2, c3, c4, c5 = st.columns([2.1, 1.05, 1.05, 1.05, 1.05, 2.0])
-        with c0:
-            st.markdown(f"**{APP_VERSION}** · 审视之眼pro")
-        nav = [
-            ("📦 批次台", "batches"),
-            ("🔍 编号查询", "query"),
-            ("📊 验收统计", "stats"),
-            ("⚙️ 设置", "settings"),
-        ]
-        for col, (label, key) in zip((c1, c2, c3, c4), nav):
-            with col:
-                if st.button(label, use_container_width=True,
-                             type="primary" if page == key else "secondary",
-                             key=f"nav_{key}"):
-                    self._goto_page(key)
-        with c5:
-            theme_col, verifier_col = st.columns([0.9, 3.1])
-            with theme_col:
-                is_dark = normalize_theme(st.session_state.get("theme")) == "dark"
-                if st.button("☀️" if is_dark else "🌙", key="nav_theme",
-                             help="切换深色 / 浅色", use_container_width=True):
-                    self._toggle_theme()
-            with verifier_col:
-                self.render_verifier_switcher()
+        with st.container(key="top_nav"):
+            c0, c1, c2, c3, c4, c5 = st.columns([1.75, 1.0, 1.0, 1.0, 0.72, 2.05])
+            with c0:
+                st.markdown(
+                    f'<div class="vk-brand"><b>审视之眼pro</b>'
+                    f'<span>V{APP_VERSION}</span></div>',
+                    unsafe_allow_html=True,
+                )
+            nav = [
+                ("📦 批次台", "batches"),
+                ("🔍 编号查询", "query"),
+                ("📊 验收统计", "stats"),
+                ("⚙️ 设置", "settings"),
+            ]
+            for col, (label, key) in zip((c1, c2, c3, c4), nav):
+                with col:
+                    if st.button(label, use_container_width=True,
+                                 type="primary" if page == key else "secondary",
+                                 key=f"nav_{key}"):
+                        self._goto_page(key)
+            with c5:
+                theme_col, verifier_col = st.columns([0.55, 2.45])
+                with theme_col:
+                    is_dark = normalize_theme(st.session_state.get("theme")) == "dark"
+                    if st.button("☀️" if is_dark else "🌙", key="nav_theme",
+                                 help="切换深色 / 浅色", use_container_width=True):
+                        self._toggle_theme()
+                with verifier_col:
+                    self.render_verifier_switcher()
         if page in ("accept", "batch_detail"):
             batch_name = st.session_state.get("current_batch_name", "")
             left, mid = st.columns([1, 5])
@@ -146,28 +152,31 @@ class BatchMixin:
         st.rerun()
 
     def render_identity_gate(self):
-        st.markdown("## 👋 先确认你是谁")
-        st.caption("验收记录会自动署上你的名字；换人时也可以在这里切换，避免记错人。")
-        roster = identity.load_roster()
-        names = [v["name"] for v in roster.get("verifiers", []) if v.get("active", True)]
-        current = (st.session_state.get("verifier_name")
-                   or st.session_state.get("operator_name") or "").strip()
-        if current and current not in names:
-            names.insert(0, current)
-        if names:
-            default = names.index(current) if current in names else 0
-            pick = st.selectbox("我是", names, index=default, key="gate_pick")
-            if st.button(f"以「{pick}」进入", type="primary",
-                         use_container_width=True, key="gate_enter"):
-                self._confirm_identity(pick)
-        with st.expander("➕ 不在名单里？新增姓名", expanded=not names):
-            new = st.text_input("姓名", key="gate_new_name", placeholder="例如：张三")
-            if st.button("新增并进入", use_container_width=True, key="gate_new_enter"):
-                if str(new or "").strip():
-                    self._confirm_identity(new)
-                else:
-                    st.warning("请输入姓名。")
-        st.caption("名单可在「设置 → 验收员名单」维护，支持导入/导出。")
+        with st.container(border=True, key="identity_gate"):
+            st.markdown('<div class="vk-gate-brand">审视之眼pro</div>',
+                        unsafe_allow_html=True)
+            st.markdown("### 👋 先确认你是谁")
+            st.caption("验收记录会自动署上你的名字；换人时也可以在这里切换，避免记错人。")
+            roster = identity.load_roster()
+            names = [v["name"] for v in roster.get("verifiers", []) if v.get("active", True)]
+            current = (st.session_state.get("verifier_name")
+                       or st.session_state.get("operator_name") or "").strip()
+            if current and current not in names:
+                names.insert(0, current)
+            if names:
+                default = names.index(current) if current in names else 0
+                pick = st.selectbox("我是", names, index=default, key="gate_pick")
+                if st.button(f"以「{pick}」进入", type="primary",
+                             use_container_width=True, key="gate_enter"):
+                    self._confirm_identity(pick)
+            with st.expander("➕ 不在名单里？新增姓名", expanded=not names):
+                new = st.text_input("姓名", key="gate_new_name", placeholder="例如：张三")
+                if st.button("新增并进入", use_container_width=True, key="gate_new_enter"):
+                    if str(new or "").strip():
+                        self._confirm_identity(new)
+                    else:
+                        st.warning("请输入姓名。")
+            st.caption("名单可在「设置 → 验收员名单」维护，支持导入/导出。")
 
     def _toggle_theme(self):
         current = normalize_theme(st.session_state.get("theme"))
@@ -279,19 +288,20 @@ class BatchMixin:
             batches = [b for b in batches if b.get("team") == team_pick]
         batches = [b for b in batches if self._batch_quick_match(b, quick, current_verifier)]
 
-        # ── 指标 ──
-        counts = ledger.counts_by_status(project_filter, side="02")
+        # ── 指标（全部跟随当前筛选，单位写清楚，避免批次/编号混用）──
         total_ids = sum(int(b["total"] or 0) for b in batches)
         done_ids = sum((int(b["total"] or 0) if b["side"] == "03" else int(b["done"] or 0))
                        for b in batches)
+        pending_n = sum(1 for b in batches if b.get("status") == "未验收")
+        doing_n = sum(1 for b in batches if b.get("status") == "初验中")
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("📦 当前批次", len(batches), help="当前筛选条件下的批次数")
         c2.metric("🔢 编号总数", total_ids, help="当前批次里的编号文件夹合计")
-        c3.metric("✅ 已验收", done_ids,
+        c3.metric("✅ 已验收编号", done_ids,
                   delta=f"{(done_ids / total_ids * 100):.0f}%" if total_ids else None,
                   help="当前批次里已出验收结果的编号")
-        c4.metric("⚪ 未验收", counts.get("未验收", 0), help="02 待验收中还没开始的批次")
-        c5.metric("🟡 初验中", counts.get("初验中", 0), help="已经开始、尚未全部完成的批次")
+        c4.metric("⚪ 未验收批次", pending_n, help="当前筛选条件下还没开始的批次数")
+        c5.metric("🟡 初验中批次", doing_n, help="当前筛选条件下已经开始、尚未完成的批次数")
 
         if not batches:
             st.info("当前筛选条件下没有批次。试试放宽筛选，或点击「刷新批次」建立索引。")
@@ -316,11 +326,17 @@ class BatchMixin:
         for b in batches:
             if b.get("status") not in groups:
                 groups["已验收"].append(b)
-        cols = st.columns(3)
+        cols = st.columns(3, gap="medium")
+        cls_map = {"未验收": "pending", "初验中": "doing", "已验收": "done"}
         for col, status in zip(cols, order):
             items = groups.get(status, [])
             with col:
-                st.markdown(f"**{STATUS_ICON.get(status, '')} {status}**　`{len(items)}`")
+                st.markdown(
+                    f'<div class="vk-board-head {cls_map.get(status, "")}">'
+                    f'<span class="vk-dot"></span>{status}'
+                    f'<span class="vk-count">{len(items)}</span></div>',
+                    unsafe_allow_html=True,
+                )
                 if not items:
                     st.caption("暂无批次")
                     continue
@@ -333,20 +349,38 @@ class BatchMixin:
         total = int(b.get("total") or 0)
         done = total if b.get("side") == "03" else int(b.get("done") or 0)
         ratio = (done / total) if total else 0.0
-        with st.container(border=True):
-            st.markdown(f"**{b['name']}**")
-            meta = " · ".join(x for x in [b.get("team"), b.get("category"), b.get("submitter")] if x)
-            if meta:
-                st.caption(meta)
-            st.progress(min(max(ratio, 0.0), 1.0), text=f"{done} / {total}")
-            st.caption(f"验收员：{b.get('verifiers') or '—'}　|　更新：{_fmt_time(b.get('mtime'))}")
+        pct = min(max(ratio, 0.0), 1.0) * 100
+        color = {"未验收": "#9aa4b2", "初验中": "#f59e0b",
+                 "已验收": "#22c55e"}.get(b.get("status"), "#9aa4b2")
+        meta = " · ".join(str(x) for x in
+                          [b.get("team"), b.get("category"), b.get("submitter")] if x)
+        try:
+            updated = datetime.datetime.fromtimestamp(float(b.get("mtime"))).strftime("%m-%d %H:%M")
+        except Exception:
+            updated = "—"
+        with st.container(border=True, key=f"batch_card_{b['id']}"):
+            st.markdown(
+                f'<div class="vk-batch-title">{html.escape(str(b["name"]))}</div>'
+                f'<div class="vk-batch-meta">{html.escape(meta) if meta else "&nbsp;"}</div>'
+                f'<div class="vk-batch-bar"><div class="vk-batch-fill" '
+                f'style="width:{pct:.1f}%;background:{color}"></div></div>'
+                f'<div class="vk-batch-nums"><span>{done} / {total}</span>'
+                f'<span>{pct:.0f}%</span></div>'
+                f'<div class="vk-batch-foot">'
+                f'<span>👤 {html.escape(str(b.get("verifiers") or "—"))}</span>'
+                f'<span>🕒 {updated}</span></div>',
+                unsafe_allow_html=True,
+            )
             if b.get("side") == "03":
                 label, btn_type = "查看详情", "secondary"
             elif b.get("status") == "未验收":
                 label, btn_type = "开始验收", "primary"
+            elif b.get("status") == "已验收":
+                label, btn_type = "查看批次", "secondary"
             else:
                 label, btn_type = "继续验收", "primary"
-            if st.button(label, key=f"batch_open_{b['id']}", use_container_width=True, type=btn_type):
+            if st.button(label, key=f"batch_open_{b['id']}", use_container_width=True,
+                         type=btn_type):
                 self._open_batch(b)
 
     def _render_batch_table(self, batches):

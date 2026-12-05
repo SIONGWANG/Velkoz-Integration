@@ -238,6 +238,102 @@ div[class*="st-key-sr_txt_row_"] button {
     font-size: .68rem; opacity: .6;
     margin: 2px 0 8px; word-break: break-all;
 }
+
+/* ── 1.27 顶栏 / 主题变量 / 批次看板 ── */
+header[data-testid="stHeader"], footer { display: none !important; }
+[data-testid="stToolbar"], [data-testid="stAppDeployButton"],
+[data-testid="stDecoration"], #MainMenu { display: none !important; }
+
+.stApp {
+    --vk-card-bg: #ffffff;
+    --vk-card-border: #e5e8ef;
+    --vk-card-shadow: 0 1px 2px rgba(16, 24, 40, .04);
+    --vk-text: #1f2937;
+    --vk-muted: #6b7280;
+    --vk-track: #eef1f6;
+    --vk-accent: #6366f1;
+}
+.vk-brand { display: flex; flex-direction: column; line-height: 1.15; padding-top: 3px; }
+.vk-brand b { font-size: .95rem; letter-spacing: .2px; color: var(--vk-text); white-space: nowrap; }
+.vk-brand span { font-size: .68rem; color: var(--vk-muted); }
+
+/* 顶栏：紧凑、不换行 */
+div[class*="st-key-top_nav"] div[data-testid="stHorizontalBlock"] {
+    flex-wrap: nowrap !important; align-items: center;
+}
+div[class*="st-key-top_nav"] div[data-testid="stButton"] button,
+div[class*="st-key-top_nav"] div[data-testid="stPopover"] button {
+    white-space: nowrap !important;
+    min-height: 34px !important;
+    padding: 4px 9px !important;
+    border-radius: 8px !important;
+}
+div[class*="st-key-top_nav"] div[data-testid="stButton"] button p,
+div[class*="st-key-top_nav"] div[data-testid="stPopover"] button p {
+    white-space: nowrap !important; font-size: .82rem !important;
+}
+
+/* 看板列头 */
+.vk-board-head {
+    display: flex; align-items: center; gap: 7px;
+    font-weight: 700; font-size: .9rem; margin: 2px 0 8px; color: var(--vk-text);
+}
+.vk-board-head .vk-dot { width: 9px; height: 9px; border-radius: 50%; background: #9aa4b2; }
+.vk-board-head.pending .vk-dot { background: #9aa4b2; box-shadow: 0 0 0 3px rgba(154,164,178,.18); }
+.vk-board-head.doing .vk-dot { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245,158,11,.18); }
+.vk-board-head.done .vk-dot { background: #22c55e; box-shadow: 0 0 0 3px rgba(34,197,94,.18); }
+.vk-board-head .vk-count {
+    margin-left: auto; font-size: .72rem; font-weight: 600;
+    color: var(--vk-muted); background: rgba(128,128,128,.10);
+    border-radius: 999px; padding: 1px 8px;
+}
+
+/* 批次卡片 */
+div[class*="st-key-batch_card_"] {
+    border-radius: 12px !important;
+    border: 1px solid var(--vk-card-border) !important;
+    background: var(--vk-card-bg) !important;
+    box-shadow: var(--vk-card-shadow) !important;
+    transition: box-shadow .15s ease, transform .15s ease;
+}
+div[class*="st-key-batch_card_"]:hover {
+    box-shadow: 0 6px 18px rgba(16, 24, 40, .10) !important;
+    transform: translateY(-1px);
+}
+.vk-batch-title {
+    font-size: .9rem; font-weight: 700; color: var(--vk-text);
+    line-height: 1.3; margin-bottom: 3px; word-break: break-word;
+}
+.vk-batch-meta {
+    font-size: .72rem; color: var(--vk-muted); margin-bottom: 8px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vk-batch-bar { height: 6px; border-radius: 999px; background: var(--vk-track); overflow: hidden; }
+.vk-batch-fill { height: 100%; border-radius: 999px; }
+.vk-batch-nums {
+    display: flex; justify-content: space-between;
+    font-size: .72rem; color: var(--vk-muted); margin: 4px 0 8px;
+}
+.vk-batch-foot {
+    display: flex; justify-content: space-between; gap: 8px;
+    font-size: .72rem; color: var(--vk-muted); margin-bottom: 2px;
+}
+.vk-batch-foot span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 身份门：居中登录卡片 */
+div[class*="st-key-identity_gate"] {
+    max-width: 480px !important;
+    margin: 7vh auto 0 !important;
+    padding: 10px 14px 6px !important;
+    border-radius: 16px !important;
+    border: 1px solid var(--vk-card-border) !important;
+    background: var(--vk-card-bg) !important;
+    box-shadow: 0 10px 40px rgba(16, 24, 40, .08) !important;
+}
+.vk-gate-brand {
+    font-size: .68rem; letter-spacing: 2px; color: var(--vk-muted);
+    text-transform: uppercase; margin-bottom: 2px;
+}
 </style>
 """
 

@@ -48,6 +48,9 @@ copy /y "delivery.py" "%TARGET%\" >nul
 copy /y "image_cache.py" "%TARGET%\" >nul
 copy /y "search_service.py" "%TARGET%\" >nul
 copy /y "excel_importer.py" "%TARGET%\" >nul
+copy /y "identity.py" "%TARGET%\" >nul
+copy /y "teams.py" "%TARGET%\" >nul
+copy /y "ui_theme.py" "%TARGET%\" >nul
 
 :: viewer 包（ImageDock 悬浮窗，进程内托管）
 xcopy /y /e /i "viewer" "%TARGET%\viewer" >nul
@@ -58,11 +61,16 @@ xcopy /y /e /i "image_viewer" "%TARGET%\image_viewer" >nul
 copy /y "categories_config.json" "%TARGET%\" >nul
 copy /y "scan_rules.json" "%TARGET%\" >nul
 xcopy /y /e /i "config" "%TARGET%\config" >nul
+:: Streamlit 主题配置（统一主色，避免表格进度条显示默认红色）
+if not exist "%TARGET%\.streamlit" mkdir "%TARGET%\.streamlit"
+copy /y ".streamlit\config.toml" "%TARGET%\.streamlit\config.toml" >nul
 :: 本地索引/机器配置不进入发布包
 if exist "%TARGET%\config\ledger.db" del /q "%TARGET%\config\ledger.db"
 if exist "%TARGET%\config\ledger.db-journal" del /q "%TARGET%\config\ledger.db-journal"
 if exist "%TARGET%\config\ledger.db-wal" del /q "%TARGET%\config\ledger.db-wal"
 if exist "%TARGET%\config\ledger.db-shm" del /q "%TARGET%\config\ledger.db-shm"
+if exist "%TARGET%\config\teams.json" del /q "%TARGET%\config\teams.json"
+if exist "%TARGET%\config\verifiers.json" del /q "%TARGET%\config\verifiers.json"
 
 :: 启动脚本
 copy /y "启动.bat" "%TARGET%\" >nul

@@ -25,6 +25,12 @@ DARK_CSS = """
     color: #e6edf7 !important;
 }
 [data-testid="stMain"], [data-testid="stAppViewBlockContainer"] { background: #0b1220 !important; }
+/* 1.27 批次看板变量 */
+.stApp {
+    --vk-card-bg: #111a2e; --vk-card-border: #1e2b3f;
+    --vk-card-shadow: 0 1px 2px rgba(0, 0, 0, .35);
+    --vk-text: #e6edf7; --vk-muted: #8b9bb4; --vk-track: #1e2b3f; --vk-accent: #2dd4bf;
+}
 [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
 [data-testid="stMarkdownContainer"] li, [data-testid="stMarkdownContainer"] span,
 label, [data-testid="stWidgetLabel"] p, [data-testid="stWidgetLabel"] label,
@@ -55,6 +61,25 @@ div[data-testid="stButton"] button[kind="primary"]:not([data-status]) {
 div[data-testid="stButton"] button[kind="primary"]:not([data-status]):hover {
     background: #115e59 !important;
 }
+/* 表单提交按钮（st.form_submit_button） */
+div[data-testid="stFormSubmitButton"] button {
+    background: #134e4a !important;
+    color: #ccfbf1 !important;
+    border: 1px solid #2dd4bf !important;
+}
+div[data-testid="stFormSubmitButton"] button:hover { background: #115e59 !important; }
+
+/* 验收员下拉按钮（st.popover） */
+div[data-testid="stPopover"] button {
+    background: #16223a !important;
+    color: #e6edf7 !important;
+    border: 1px solid #24334a !important;
+}
+div[data-testid="stPopover"] button:hover {
+    background: #1c2b47 !important;
+    border-color: #2dd4bf !important;
+}
+div[data-testid="stPopover"] button p { color: #e6edf7 !important; }
 
 /* ── 输入框 / 下拉 / 文本域 ── */
 div[data-baseweb="input"], div[data-baseweb="select"] > div,
@@ -104,8 +129,14 @@ div[data-testid="stProgress"] > div > div { background: #1e2b3f !important; }
 div[data-testid="stProgress"] > div > div > div { background: #2dd4bf !important; }
 code, pre { background: #0e1727 !important; color: #e6edf7 !important; }
 
-/* ── 表格 ── */
-div[data-testid="stDataFrame"] { border: 1px solid #1e2b3f !important; border-radius: 8px !important; }
+/* ── 表格 ──
+   Glide Data Grid 是 canvas，CSS 改不了内部配色；用反色滤镜把浅色表格
+   变成深色，hue-rotate 保持红/绿/蓝等色相基本不变。 */
+div[data-testid="stDataFrame"] {
+    border: 1px solid #1e2b3f !important;
+    border-radius: 8px !important;
+    filter: invert(0.92) hue-rotate(180deg);
+}
 </style>
 """
 
