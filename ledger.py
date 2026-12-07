@@ -988,6 +988,42 @@ def verifier_batches(verifier, project=None):
         conn.close()
 
 
+def result_counts_by_batch(batch_ids=None):
+    """按批次汇总编号结果数量，用于看板合格率。"""
+    conn = _connect()
+    try:
+        if batch_ids is None:
+            sql = """
+                SELECT i.batch_id AS batch_id, i.result AS result, COUNT(*) AS c
+                FROM items i JOIN batches b ON b.id = i.batch_id
+                WHERE b.missing = 0 AND b.confirmed = 1
+                  AND NOT EXISTS (SELECT 1 FROM excluded_items e
+                                  WHERE e.batch_id = i.batch_id AND e.image_id = i.image_id)
+                GROUP BY i.batch_id, i.result
+            """
+            rows = conn.execute(sql).fetchall()
+        else:
+            ids = [int(x) for x in batch_ids]
+            if not ids:
+                return {}
+            placeholders = ",".join("?" for _ in ids)
+            sql = f"""
+                SELECT i.batch_id AS batch_id, i.result AS result, COUNT(*) AS c
+                FROM items i
+                WHERE i.batch_id IN ({placeholders})
+                  AND NOT EXISTS (SELECT 1 FROM excluded_items e
+                                  WHERE e.batch_id = i.batch_id AND e.image_id = i.image_id)
+                GROUP BY i.batch_id, i.result
+            """
+            rows = conn.execute(sql, ids).fetchall()
+        out = {}
+        for r in rows:
+            out.setdefault(int(r["batch_id"]), {})[r["result"] or ""] = int(r["c"])
+        return out
+    finally:
+        conn.close()
+
+
 def counts_by_status(project=None, side=None):
     conn = _connect()
     try:

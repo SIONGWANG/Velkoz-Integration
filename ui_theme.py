@@ -129,15 +129,15 @@ button[kind="pillsActive"] {
     border: 1px solid #2dd4bf !important;
 }
 button[kind="pillsActive"] p { color: #5eead4 !important; }
-div[data-testid="stPills"] > button, div[data-testid="stPills"] > label,
+div[data-testid="stButtonGroup"] > button, div[data-testid="stButtonGroup"] > label,
 div[data-testid="stSegmentedControl"] > * {
     background: #16223a !important; color: #cbd5e1 !important; border-color: transparent !important;
 }
-div[data-testid="stPills"] > button:hover, div[data-testid="stPills"] > label:hover,
+div[data-testid="stButtonGroup"] > button:hover, div[data-testid="stButtonGroup"] > label:hover,
 div[data-testid="stSegmentedControl"] > *:hover {
     background: #1c2b47 !important; border-color: #2dd4bf !important;
 }
-div[data-testid="stPills"] > [aria-checked="true"],
+div[data-testid="stButtonGroup"] > [aria-checked="true"],
 div[data-testid="stSegmentedControl"] > [data-selected="true"] {
     background: #134e4a !important; color: #ccfbf1 !important;
     border-color: #2dd4bf !important; font-weight: 600 !important;
@@ -173,6 +173,140 @@ div[data-testid="stDataFrame"] {
     border: 1px solid #1e2b3f !important;
     border-radius: 8px !important;
     filter: invert(0.92) hue-rotate(180deg);
+}
+
+/* ── 1.27 管理台外壳（深色） ── */
+.stApp {
+    --vk-bg: #0b1220; --vk-panel: #0e1727; --vk-panel2: #111a2e;
+    --vk-card-bg: #111a2e; --vk-card-border: #1e2b3f; --vk-line2: #16233a;
+    --vk-card-shadow: 0 6px 20px rgba(0, 0, 0, .28);
+    --vk-text: #e6edf7; --vk-muted: #8b9bb4; --vk-muted2: #6f8099;
+    --vk-track: #1e2b3f; --vk-accent: #2dd4bf;
+}
+section[data-testid="stSidebar"] {
+    background: #0e1727 !important; border-right-color: #1e2b3f !important;
+}
+.vk-side-label, .vk-brand small { color: #6f8099 !important; }
+.vk-brand b { color: #e6edf7 !important; }
+.vk-side-sep { background: #1e2b3f !important; }
+div[class*="st-key-batch_team"] label:hover { background: #16223a !important; }
+div[class*="st-key-batch_team"] label p { color: #8b9bb4 !important; }
+div[class*="st-key-batch_team"] label:has(input:checked) {
+    background: #12233d !important; border-color: #1e3a5f !important;
+}
+div[class*="st-key-batch_team"] label:has(input:checked) p { color: #5eead4 !important; }
+div[class*="st-key-side_nav_"] button,
+div[class*="st-key-side_theme"] button,
+div[class*="st-key-side_switch"] button { color: #8b9bb4 !important; }
+div[class*="st-key-side_nav_"] button:hover,
+div[class*="st-key-side_theme"] button:hover,
+div[class*="st-key-side_switch"] button:hover {
+    background: #16223a !important; color: #e6edf7 !important;
+}
+div[class*="st-key-side_nav_"] button[data-testid="stBaseButton-primary"] {
+    background: #12233d !important; border-color: #1e3a5f !important;
+}
+div[class*="st-key-side_nav_"] button[data-testid="stBaseButton-primary"] p {
+    color: #5eead4 !important;
+}
+.vk-user-card { background: #111a2e !important; border-color: #1e2b3f !important; }
+.vk-u-name { color: #e6edf7 !important; }
+.vk-u-team { color: #6f8099 !important; }
+section[data-testid="stSidebar"] div[data-testid="stPopover"] button { color: #8b9bb4 !important; }
+section[data-testid="stSidebar"] div[data-testid="stPopover"] button:hover {
+    background: #16223a !important; color: #e6edf7 !important;
+}
+div[class*="st-key-work_nav"] { background: #0e1727 !important; border-color: #1e2b3f !important; }
+
+div[class*="st-key-top_bar"], div[class*="st-key-filter_bar"] {
+    background: #0e1727 !important; border-color: #1e2b3f !important;
+}
+div[class*="st-key-top_bar"] div[data-baseweb="input"],
+div[class*="st-key-top_bar"] div[data-baseweb="select"] > div,
+div[class*="st-key-filter_bar"] div[data-baseweb="input"],
+div[class*="st-key-filter_bar"] div[data-baseweb="select"] > div {
+    background: #111a2e !important; border-color: #24334a !important;
+}
+.vk-ro {
+    background: rgba(22, 163, 74, .12) !important;
+    border-color: rgba(34, 197, 94, .30) !important; color: #4ade80 !important;
+}
+.vk-ro .led { background: #4ade80 !important; }
+.vk-verifier { background: #111a2e !important; border-color: #1e2b3f !important; }
+.vk-v-label { color: #6f8099 !important; }
+.vk-v-name { color: #e6edf7 !important; }
+
+div[class*="st-key-top_bar"] div[data-testid="stButtonGroup"] button,
+div[class*="st-key-filter_bar"] div[data-testid="stButtonGroup"] button {
+    background: #111a2e !important; border-color: #24334a !important; color: #8b9bb4 !important;
+}
+div[class*="st-key-top_bar"] div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-pillsActive"],
+div[class*="st-key-filter_bar"] div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-pillsActive"] {
+    background: #12233d !important; border-color: #1e3a5f !important;
+}
+div[class*="st-key-top_bar"] div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-pillsActive"] p,
+div[class*="st-key-filter_bar"] div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-pillsActive"] p {
+    color: #5eead4 !important;
+}
+.vk-stat { background: #111a2e !important; border-color: #1e2b3f !important; }
+.vk-stat .v { color: #e6edf7 !important; }
+.vk-stat .k, .vk-stat .sub { color: #8b9bb4 !important; }
+div[class*="st-key-board_col_"] {
+    background: #0e1727 !important; border-color: #16233a !important;
+}
+.vk-board-head .vk-bar { background: #1e2b3f !important; }
+.vk-board-head .vk-count {
+    background: #111a2e !important; border-color: #1e2b3f !important; color: #8b9bb4 !important;
+}
+div[class*="st-key-batch_card_"], div[class*="st-key-pending_"] {
+    background: #111a2e !important; border-color: #1e2b3f !important;
+}
+div[class*="st-key-batch_card_"]:hover, div[class*="st-key-pending_"]:hover {
+    border-color: #2a3d57 !important;
+}
+.vk-batch-title, .vk-page-title { color: #e6edf7 !important; }
+.vk-batch-meta, .vk-batch-nums, .vk-page-sub, .vk-path { color: #8b9bb4 !important; }
+.vk-batch-meta b { color: #a8b8ce !important; }
+.vk-pill.todo { background: #16223a !important; color: #94a3b8 !important; border-color: #24334a !important; }
+.vk-pill.doing { background: rgba(37, 99, 235, .18) !important; color: #93c5fd !important; border-color: #1e3a5f !important; }
+.vk-pill.done { background: rgba(34, 197, 94, .14) !important; color: #86efac !important; border-color: #14532d !important; }
+.vk-pill.wait { background: rgba(245, 158, 11, .16) !important; color: #fcd34d !important; border-color: #78350f !important; }
+.vk-empty { background: #111a2e !important; border-color: #1e2b3f !important; }
+.vk-empty b { color: #e6edf7 !important; }
+div[class*="st-key-batch_card_"] button[data-testid="stBaseButton-secondary"],
+div[class*="st-key-pending_"] button[data-testid="stBaseButton-secondary"] {
+    background: #16223a !important; border-color: #24334a !important;
+}
+div[class*="st-key-batch_card_"] button[data-testid="stBaseButton-secondary"] p,
+div[class*="st-key-pending_"] button[data-testid="stBaseButton-secondary"] p {
+    color: #8b9bb4 !important;
+}
+section[data-testid="stSidebar"] div[class*="st-key-side_nav_"] div[data-testid="stButton"] button,
+section[data-testid="stSidebar"] div[class*="st-key-side_theme"] div[data-testid="stButton"] button {
+    background: transparent !important; color: #8b9bb4 !important;
+    border-color: transparent !important;
+}
+section[data-testid="stSidebar"] div[class*="st-key-side_nav_"] div[data-testid="stButton"] button:hover,
+section[data-testid="stSidebar"] div[class*="st-key-side_theme"] div[data-testid="stButton"] button:hover {
+    background: #16223a !important; color: #e6edf7 !important;
+}
+section[data-testid="stSidebar"] div[class*="st-key-side_nav_"] button[data-testid="stBaseButton-primary"] {
+    background: #12233d !important; border-color: #1e3a5f !important;
+}
+section[data-testid="stSidebar"] div[class*="st-key-side_nav_"] button[data-testid="stBaseButton-primary"] p {
+    color: #5eead4 !important;
+}
+section[data-testid="stSidebar"] div[class*="st-key-batch_team"] label:hover {
+    background: #16223a !important;
+}
+section[data-testid="stSidebar"] div[class*="st-key-batch_team"] label p {
+    color: #8b9bb4 !important;
+}
+section[data-testid="stSidebar"] div[class*="st-key-batch_team"] label:has(input:checked) {
+    background: #12233d !important; border-color: #1e3a5f !important;
+}
+section[data-testid="stSidebar"] div[class*="st-key-batch_team"] label:has(input:checked) p {
+    color: #5eead4 !important;
 }
 </style>
 """
