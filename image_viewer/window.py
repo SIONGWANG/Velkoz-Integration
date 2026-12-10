@@ -7,12 +7,13 @@ import os
 import time
 
 from PySide6.QtCore import Qt, QRectF, QRect, QSize, QPointF, QPoint, QEvent
-from PySide6.QtGui import QPixmap, QPainter, QKeySequence, QColor, QBrush, QIcon, QAction, QPen, QTransform
+from PySide6.QtGui import (QPixmap, QPainter, QKeySequence, QColor, QBrush, QIcon,
+                           QAction, QPen, QTransform, QFontMetrics)
 from PySide6.QtWidgets import (
     QMainWindow, QGraphicsView, QGraphicsScene, QGraphicsPixmapItem,
     QGraphicsRectItem, QStatusBar, QLabel, QToolBar, QApplication, QStyle,
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QMessageBox, QFileDialog, QInputDialog, QComboBox, QSpinBox,
-    QWidget,
+    QWidget, QToolButton,
 )
 
 from . import protocol
@@ -79,6 +80,11 @@ class ImageCanvas(QGraphicsView):
         self._panning = False
         # 自适应模式：为 True 时跟随窗口尺寸重新 Fit（打开/最大化/调整窗口时图像铺满）
         self._fit_mode = True
+        # 当前绝对缩放（1.0 == 100%）；旋转/镜像不再依赖 m11 取缩放值
+        self._zoom = 1.0
+        # 用户旋转（0/90/180/270）与水平镜像；仅影响显示，不修改原图
+        self._rotation = 0
+        self._flip = False
         # 当前是否已加载全分辨率原图（False 时可能只有预览或仍在加载）
         self._full_loaded = False
         # 最近一次锁定视图状态（用于窗口/分栏尺寸变化后按新视口重新套用）
@@ -138,17 +144,102 @@ class ImageCanvas(QGraphicsView):
         - 自适应(Fit)模式：始终平滑 —— 铺满时无论放大或缩小，观感更佳（避免放大后发糊/发块）
         - 手动模式：缩小(<100%)平滑；放大到 >=100% 关闭平滑，像素级清晰
         始终使用原图像素，不做永久缩放，仅改变显示插值方式。"""
-        z = self.transform().m11()
+        z = self._zoom
         smooth = self._fit_mode or (z < 0.98)
         self.setRenderHint(QPainter.SmoothPixmapTransform, smooth)
         self.setRenderHint(QPainter.Antialiasing, True)
+
+    # ── 视图变换（缩放 + 旋转 + 镜像） ──
+    def _apply_view_transform(self):
+        """把缩放/旋转/镜像组合后一次性套用到视图。
+
+        旋转/镜像作用在“视图”而不是原图上：标注、框选、截图都用
+        mapToScene 反算，仍落在原图坐标系，导出的结果不受影响。
+        """
+        t = QTransform()
+        t.rotate(self._rotation)
+        t.scale(self._zoom, self._zoom)
+        if self._flip:
+            # 屏幕坐标系水平镜像（在旋转之后应用，符合“镜像当前画面”的直觉）
+            f = QTransform()
+            f.scale(-1.0, 1.0)
+            t = f * t
+        self.setTransform(t)
+
+    def zoom(self):
+        return self._zoom
+
+    def rotation(self):
+        return self._rotation
+
+    def is_flipped(self):
+        return self._flip
+
+    def set_orientation(self, rotation, flip):
+        """恢复某张图片保存的旋转/镜像状态（加载图片前调用）。"""
+        try:
+            self._rotation = int(rotation) % 360
+        except Exception:
+            self._rotation = 0
+        if self._rotation not in (0, 90, 180, 270):
+            self._rotation = 0
+        self._flip = bool(flip)
+
+    def rotate_left(self):
+        self._rotate_view(-90)
+
+    def rotate_right(self):
+        self._rotate_view(90)
+
+    def _rotate_view(self, degrees):
+        if not self.can_load():
+            return
+        # 记住当前视图中心，旋转后尽量保持同一观察位置
+        center = self.mapToScene(self.viewport().rect().center())
+        self._rotation = (self._rotation + int(degrees)) % 360
+        if self._fit_mode:
+            self._fit_transform()
+        else:
+            self._apply_view_transform()
+            self.centerOn(center)
+        self._notify_status()
+        self._remember_view()
+        self._save_orientation()
+
+    def toggle_mirror(self):
+        if not self.can_load():
+            return
+        center = self.mapToScene(self.viewport().rect().center())
+        self._flip = not self._flip
+        if self._fit_mode:
+            self._fit_transform()
+        else:
+            self._apply_view_transform()
+            self.centerOn(center)
+        self._notify_status()
+        self._remember_view()
+        self._save_orientation()
+        try:
+            self._owner.statusBar().showMessage(
+                "镜像：已开启（再次点击恢复）" if self._flip else "镜像：已关闭", 3000)
+        except Exception:
+            pass
+
+    def _save_orientation(self):
+        try:
+            self._owner.remember_orientation(self._rotation, self._flip)
+        except Exception:
+            pass
 
     # ── 图片加载 ──
     def load_image(self, path):
         """同步加载（清空/兼容兜底用）。正常切换走 begin_load + 异步加载。"""
         if not path or not os.path.isfile(path):
             return False, f"图片不存在或无法读取：{path}"
-        pm = QPixmap(path)
+        from .image_loader import _open_reader
+        reader = _open_reader(path)
+        img = reader.read()
+        pm = QPixmap.fromImage(img) if img is not None and not img.isNull() else QPixmap()
         if pm.isNull():
             return False, f"无法解码图片：{path}"
         self._img_path = path
@@ -164,6 +255,9 @@ class ImageCanvas(QGraphicsView):
         self._img_path = None
         self._image_size = (0, 0)
         self._full_loaded = False
+        self._zoom = 1.0
+        self._rotation = 0
+        self._flip = False
         self._scene.setSceneRect(QRectF())
         self._loading_label.hide()
         self.resetTransform()
@@ -271,6 +365,9 @@ class ImageCanvas(QGraphicsView):
         w, h = self._image_size
         if w <= 0 or h <= 0:
             return 1.0
+        # 旋转 90/270 时按交换后的显示宽高计算适应比例
+        if self._rotation % 180:
+            w, h = h, w
         vw = max(1, self.viewport().width())
         vh = max(1, self.viewport().height())
         # 手动放大出现滚动条时，补回滚动条宽度/高度，得到“无滚动条时”的 Fit 比例。
@@ -292,7 +389,7 @@ class ImageCanvas(QGraphicsView):
             st = ViewState(0.5, 0.5, 1.0, True)
             self._resize_state = st
             return st
-        cur = self.transform().m11()
+        cur = self._zoom
         fs = self.fit_scale()
         if fs <= 0:
             fs = 1.0
@@ -315,21 +412,14 @@ class ImageCanvas(QGraphicsView):
         # 这是程序套用锁定视图，不是用户手动调整
         self._view_dirty = False
         if state.fit:
-            self._fit_mode = True
-            if not self._item.pixmap().isNull():
-                self.fitInView(self._item, Qt.KeepAspectRatio)
-            else:
-                fs = self.fit_scale()
-                self.resetTransform()
-                self.scale(fs, fs)
-                self.centerOn(QPointF(w / 2.0, h / 2.0))
+            self._fit_transform()
         else:
             self._fit_mode = False
             fs = self.fit_scale()
             target = fs * max(0.001, state.zoom)
             target = min(ZOOM_MAX, max(ZOOM_MIN, target))
-            self.resetTransform()
-            self.scale(target, target)
+            self._zoom = target
+            self._apply_view_transform()
             self.centerOn(QPointF(state.u * w, state.v * h))
         self._apply_quality()
         self._notify_status()
@@ -341,25 +431,29 @@ class ImageCanvas(QGraphicsView):
             self.apply_view_state(state)
 
     # ── 缩放 ──
-    def fit_to_window(self):
+    def _fit_transform(self):
+        """按当前旋转方向计算适应窗口的缩放并居中（不写锁定状态）。"""
         w, h = self._image_size
         if w <= 0 or h <= 0:
             return
         self._fit_mode = True
-        if not self._item.pixmap().isNull():
-            self.fitInView(self._item, Qt.KeepAspectRatio)
-        else:
-            fs = self.fit_scale()
-            self.resetTransform()
-            self.scale(fs, fs)
-            self.centerOn(QPointF(w / 2.0, h / 2.0))
+        fs = self.fit_scale()
+        self._zoom = min(ZOOM_MAX, max(ZOOM_MIN, fs))
+        self._apply_view_transform()
+        self.centerOn(QPointF(w / 2.0, h / 2.0))
+
+    def fit_to_window(self):
+        if self._image_size[0] <= 0 or self._image_size[1] <= 0:
+            return
+        self._fit_transform()
         self._notify_status()
         self._remember_view()
 
     def set_100(self):
         if self.can_load():
             self._fit_mode = False
-            self.resetTransform()
+            self._zoom = 1.0
+            self._apply_view_transform()
             self._notify_status()
             self._view_dirty = True
             self._remember_view()
@@ -373,12 +467,13 @@ class ImageCanvas(QGraphicsView):
     def _apply_zoom(self, factor):
         if not self.can_load():
             return
-        current = self.transform().m11()
+        current = self._zoom
         target = current * factor
         if target < ZOOM_MIN or target > ZOOM_MAX:
             return
         self._fit_mode = False   # 用户手动缩放后进入手动模式
-        self.scale(factor, factor)
+        self._zoom = target
+        self._apply_view_transform()
         self._notify_status()
         self._view_dirty = True
         self._remember_view()
@@ -632,7 +727,7 @@ class ImageCanvas(QGraphicsView):
         owner = self._owner
         # 已提交标注
         anns = owner.get_annotations()
-        scale = self.transform().m11()
+        scale = self._zoom
         if anns:
             from .annotation import draw_annotations
             painter.setRenderHint(QPainter.Antialiasing)
@@ -658,7 +753,7 @@ class ImageCanvas(QGraphicsView):
 
     def _notify_status(self):
         self._apply_quality()
-        self._owner.update_status(self._image_size, self.transform().m11())
+        self._owner.update_status(self._image_size, self._zoom)
 
     # ── 键盘：处理撤销/重做/删除/关闭，确保焦点在画布时也能生效 ──
     def keyPressEvent(self, event):
@@ -706,6 +801,7 @@ class ImagePanel:
         self.annotations_by_image = {}        # {path: [Annotation...]}
         self.undo_by_image = {}               # {path: [[...]]}
         self.redo_by_image = {}
+        self.orientations_by_image = {}       # {path: (rotation, flip)} 显示方向按图保存
 
         # 头部标签 + 画布 容器（便于并排布局与活动高亮）
         self.header = QLabel("")
@@ -831,6 +927,16 @@ class ImagePanel:
         self.undo_by_image[path] = list(self.undo_stack)
         self.redo_by_image[path] = list(self.redo_stack)
 
+    def remember_orientation(self, rotation, flip):
+        """记录当前图片的旋转/镜像状态（仅内存，不影响原图文件）。"""
+        if not self.image_path:
+            return
+        try:
+            rot = int(rotation) % 360
+        except Exception:
+            rot = 0
+        self.orientations_by_image[self.image_path] = (rot, bool(flip))
+
     def load_index(self, idx, view_state=_UNSET):
         imgs = self.window._images
         if not imgs:
@@ -846,6 +952,9 @@ class ImagePanel:
         path = imgs[idx]
         self.index = idx
         self.image_path = path
+        # 恢复该图自己的旋转/镜像状态（默认不旋转、不镜像）
+        rot, flip = self.orientations_by_image.get(path, (0, False))
+        self.canvas.set_orientation(rot, flip)
         self.annotations = list(self.annotations_by_image.get(path, []))
         self.undo_stack = list(self.undo_by_image.get(path, []))
         self.redo_stack = list(self.redo_by_image.get(path, []))
@@ -962,8 +1071,8 @@ class ImageViewerWindow(QMainWindow):
         self._panel_states = [None, None]
         self._prefetch_targets = None
 
-        # 全局（两侧共享）工具/颜色状态
-        self._tool = TOOL_RECT
+        # 全局（两侧共享）工具/颜色状态；None = 浏览模式（不绘制、不框选）
+        self._tool = None
         self._color = "#ef4444"
         self._pen_width = 8.0           # 原图像素线宽（默认加粗，易于观察）
         self._font_size = 36.0          # 原图像素字号
@@ -1202,10 +1311,15 @@ class ImageViewerWindow(QMainWindow):
         for p in self.panels:
             p.set_active_style(p.side == side)
         # 用户点击切换时，按当前全局工具恢复该画布模式（除非该面板正在截图）；
-        # force（初始化）时不改变画布模式，保持初始的 view 状态。
+        # 未选择任何工具时保持浏览模式，拖动不会画出红框。
         p = self.panels[side]
         if not force and not p.canvas.is_capture_mode():
-            p.canvas.set_mode("select" if self._tool == "select" else "draw")
+            if self._tool == "select":
+                p.canvas.set_mode("select")
+            elif self._tool:
+                p.canvas.set_mode("draw")
+            else:
+                p.canvas.set_mode("view")
         self.update_loader_protection()
         self.refresh_status()
         self._schedule_prefetch()
@@ -1347,8 +1461,12 @@ class ImageViewerWindow(QMainWindow):
             except Exception:
                 pass
             try:
-                base = act.text().split(" (")[0]
-                act.setToolTip(f"{base} ({seq})" if seq else base)
+                base = act.text().split(" (")[0].strip()
+                if not base:
+                    # 图标按钮没有文字，沿用已有 tooltip 的说明部分
+                    base = act.toolTip().split(" (")[0].strip()
+                if base:
+                    act.setToolTip(f"{base} ({seq})" if seq else base)
             except Exception:
                 pass
 
@@ -1361,35 +1479,65 @@ class ImageViewerWindow(QMainWindow):
 
     # ── UI 构建 ──
     def _build_toolbar(self):
-        # 分两条工具栏，避免按钮过多被挤进折叠菜单导致不可见
-        self._build_toolbar_nav()
-        self._build_toolbar_annot()
+        # 单行紧凑工具栏：查看 + 旋转/镜像 + 标注全部放在最顶部一排，
+        # 避免按钮被挤进“»”折叠菜单或落到第二排。
+        tb = self._mk_toolbar("查看")
+        self._build_toolbar_nav(tb)
+        tb.addSeparator()
+        self._build_toolbar_annot(tb)
+        self._compact_toolbar_buttons(tb)
+
+    def _compact_toolbar_buttons(self, tb):
+        """按文字实际宽度收紧按钮，保证所有按钮在一行内全部可见。
+
+        Qt 默认给 QToolButton 预留了图标+样式边距，中文两字按钮会宽到 60px+；
+        这里统一改成紧凑宽度（图标按钮只留图标），避免工具栏溢出到“»”菜单。
+        """
+        for act in tb.actions():
+            if act.isSeparator():
+                continue
+            w = tb.widgetForAction(act)
+            if not isinstance(w, QToolButton):
+                continue
+            w.ensurePolished()
+            if not act.text():
+                w.setToolButtonStyle(Qt.ToolButtonIconOnly)
+                w.setFixedWidth(28)
+                continue
+            # 纯文字按钮不再预留图标空间
+            w.setIconSize(QSize(0, 0))
+            fm = QFontMetrics(w.font())
+            w.setFixedWidth(max(30, fm.horizontalAdvance(act.text()) + 14))
 
     def _mk_toolbar(self, name):
         tb = QToolBar(name)
         tb.setMovable(False)
         tb.setFloatable(False)
-        tb.setIconSize(QSize(18, 18))
+        tb.setIconSize(QSize(16, 16))
         tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        tb.setStyleSheet(
+            "QToolBar{padding:1px 4px;spacing:1px;}"
+            "QToolButton{font-size:12px;padding:3px 6px;margin:0;}"
+            "QToolButton:checked{background:#4f46e5;color:#ffffff;border-radius:4px;}"
+        )
         self.addToolBar(tb)
         return tb
 
-    def _build_toolbar_nav(self):
-        tb = self._mk_toolbar("查看")
+    def _build_toolbar_nav(self, tb):
         style = self.style()
         ic_prev = style.standardIcon(QStyle.SP_ArrowLeft)
         ic_next = style.standardIcon(QStyle.SP_ArrowRight)
         ic_zoomin = style.standardIcon(QStyle.SP_TitleBarMaxButton)
         ic_zoomout = style.standardIcon(QStyle.SP_TitleBarMinButton)
-        ic_fit = style.standardIcon(QStyle.SP_TitleBarNormalButton)
 
-        self.act_prev = QAction(ic_prev, "上一张", self)
+        # 图标按钮只显示图标 + 悬停提示，节省顶部空间
+        self.act_prev = QAction(ic_prev, "", self)
         self.act_prev.setToolTip("上一张 (Left)")
         self.act_prev.setShortcut("Left")
         self.act_prev.triggered.connect(self.goto_prev)
         tb.addAction(self.act_prev)
 
-        self.act_next = QAction(ic_next, "下一张", self)
+        self.act_next = QAction(ic_next, "", self)
         self.act_next.setToolTip("下一张 (Right)")
         self.act_next.setShortcut("Right")
         self.act_next.triggered.connect(self.goto_next)
@@ -1397,21 +1545,16 @@ class ImageViewerWindow(QMainWindow):
 
         tb.addSeparator()
 
-        self.act_zoomout = QAction(ic_zoomout, "缩小", self)
+        self.act_zoomout = QAction(ic_zoomout, "", self)
         self.act_zoomout.setToolTip("缩小 (-)")
         self.act_zoomout.setShortcut("-")
         self.act_zoomout.triggered.connect(self.zoom_out)
         tb.addAction(self.act_zoomout)
 
-        self._zoom_label = QLabel("100%")
-        self._zoom_label.setAlignment(Qt.AlignCenter)
-        self._zoom_label.setStyleSheet(
-            "color:#8b5cf6;font-weight:600;font-size:14px;padding:2px 12px;"
-            "border:1px solid #6366f1;border-radius:11px;background:rgba(99,102,241,0.12);"
-        )
-        tb.addWidget(self._zoom_label)
+        # 缩放百分比只在状态栏显示，顶部工具栏不再重复占位
+        self._zoom_label = None
 
-        self.act_zoomin = QAction(ic_zoomin, "放大", self)
+        self.act_zoomin = QAction(ic_zoomin, "", self)
         self.act_zoomin.setToolTip("放大 (+ / =)")
         self.act_zoomin.setShortcut("=")
         self.act_zoomin.triggered.connect(self.zoom_in)
@@ -1419,7 +1562,7 @@ class ImageViewerWindow(QMainWindow):
 
         tb.addSeparator()
 
-        self.act_fit = QAction(ic_fit, "适应窗口", self)
+        self.act_fit = QAction("适应", self)
         self.act_fit.setToolTip("适应窗口 (0)")
         self.act_fit.setShortcut("0")
         self.act_fit.triggered.connect(self.fit_active)
@@ -1433,8 +1576,26 @@ class ImageViewerWindow(QMainWindow):
 
         tb.addSeparator()
 
+        # 旋转 / 镜像：只改变查看方向，不写回原图
+        self.act_rot_left = QAction("左旋", self)
+        self.act_rot_left.setToolTip("左旋转 90°（仅显示，不修改原图）")
+        self.act_rot_left.triggered.connect(self.rotate_left_active)
+        tb.addAction(self.act_rot_left)
+
+        self.act_rot_right = QAction("右旋", self)
+        self.act_rot_right.setToolTip("右旋转 90°（仅显示，不修改原图）")
+        self.act_rot_right.triggered.connect(self.rotate_right_active)
+        tb.addAction(self.act_rot_right)
+
+        self.act_mirror = QAction("镜像", self)
+        self.act_mirror.setToolTip("水平镜像当前画面（再次点击恢复；仅显示，不修改原图）")
+        self.act_mirror.triggered.connect(self.mirror_active)
+        tb.addAction(self.act_mirror)
+
+        tb.addSeparator()
+
         # 锁定视图：切换图片 / 面板时保持当前缩放区域（再次点按解锁）
-        self.act_lock = QAction("🔒 锁定视图", self)
+        self.act_lock = QAction("锁定", self)
         self.act_lock.setToolTip(
             "锁定视图：切换图片/面板时保持当前缩放区域与缩放倍数；再次点按解除")
         self.act_lock.setCheckable(True)
@@ -1443,7 +1604,7 @@ class ImageViewerWindow(QMainWindow):
         tb.addAction(self.act_lock)
 
         # 左右缩放同步：开启后缩放/平移同时作用到两侧（默认关闭，各看各的）
-        self.act_sync_zoom = QAction("🔗 同步缩放", self)
+        self.act_sync_zoom = QAction("同步", self)
         self.act_sync_zoom.setToolTip(
             "同步缩放：开启后放大/缩小/平移同时作用于左右两图；关闭时两侧各自独立，互不跳动")
         self.act_sync_zoom.setCheckable(True)
@@ -1463,7 +1624,7 @@ class ImageViewerWindow(QMainWindow):
         tb.addSeparator()
 
         # 截图：框选原图区域 -> 从原图裁剪
-        self.act_capture = QAction(style.standardIcon(QStyle.SP_DialogSaveButton), "🖼️ 截图", self)
+        self.act_capture = QAction("截图", self)
         self.act_capture.setToolTip("截图：框选活动面板区域，从原图裁剪（不从屏幕截图）")
         self.act_capture.setCheckable(True)
         self.act_capture.toggled.connect(self._on_capture_toggle)
@@ -1471,25 +1632,22 @@ class ImageViewerWindow(QMainWindow):
 
         tb.addSeparator()
 
-        self.act_quit = QAction("✕ 关闭", self)
+        self.act_quit = QAction("✕", self)
         self.act_quit.setShortcut("Esc")
         self.act_quit.setToolTip("关闭 (Esc)")
         self.act_quit.triggered.connect(self.close)
         tb.addAction(self.act_quit)
 
-    def _build_toolbar_annot(self):
-        tb = self._mk_toolbar("标注")
-        tb.setStyleSheet(branding.window_qss())
-
+    def _build_toolbar_annot(self, tb):
         # ── 标注工具 ──
         self._tool_actions = {}
         tools = [
-            ("select", "⬚ 选择", "选择/删除标注"),
-            ("arrow", "↗ 箭头", "画箭头"),
-            ("rect", "▭ 矩形", "画矩形"),
-            ("ellipse", "◯ 椭圆", "画椭圆"),
-            ("pen", "✎ 画笔", "自由画笔"),
-            ("text", "T 文字", "添加文字"),
+            ("select", "选择", "选择/删除标注"),
+            ("arrow", "箭头", "画箭头"),
+            ("rect", "矩形", "画矩形"),
+            ("ellipse", "椭圆", "画椭圆"),
+            ("pen", "画笔", "自由画笔"),
+            ("text", "文字", "添加文字"),
         ]
         for key, label, tip in tools:
             act = QAction(label, self)
@@ -1498,24 +1656,22 @@ class ImageViewerWindow(QMainWindow):
             act.triggered.connect(lambda _=False, k=key: self.set_tool(k))
             tb.addAction(act)
             self._tool_actions[key] = act
-        self._tool_actions["select"].setChecked(True)
+        # 默认不选中任何绘制/框选工具：避免一拖动就冒出红色矩形框
 
         # 颜色
         tb.addSeparator()
         self._color_combo = self._build_color_selector()
         tb.addWidget(self._color_combo)
 
-        # 线宽（原图像素）
-        lb_w = QLabel("线宽")
-        lb_w.setStyleSheet("color:#9aa4f2;padding-left:6px;")
-        tb.addWidget(lb_w)
+        # 线宽 / 字号（原图像素），用前缀替代独立文字标签，节省顶部空间
         self._pen_width_spin = self._spin(2, 40, int(self._pen_width), self._on_pen_width)
+        self._pen_width_spin.setPrefix("线 ")
+        self._pen_width_spin.setToolTip("标注线宽（原图像素）")
         tb.addWidget(self._pen_width_spin)
 
-        lb_f = QLabel("字号")
-        lb_f.setStyleSheet("color:#9aa4f2;")
-        tb.addWidget(lb_f)
         self._font_size_spin = self._spin(8, 200, int(self._font_size), self._on_font_size)
+        self._font_size_spin.setPrefix("字 ")
+        self._font_size_spin.setToolTip("文字标注字号（原图像素）")
         tb.addWidget(self._font_size_spin)
 
         tb.addSeparator()
@@ -1524,17 +1680,17 @@ class ImageViewerWindow(QMainWindow):
         style = self.style()
         ic_undo = style.standardIcon(QStyle.SP_MediaSeekBackward)
         ic_redo = style.standardIcon(QStyle.SP_MediaSeekForward)
-        self.act_undo = QAction(ic_undo, "↺ 撤销", self)
+        self.act_undo = QAction(ic_undo, "", self)
         self.act_undo.setToolTip("撤销 (Ctrl+Z)")
         self.act_undo.triggered.connect(lambda: self.active_panel().undo())
         tb.addAction(self.act_undo)
 
-        self.act_redo = QAction(ic_redo, "⟳ 前进", self)
+        self.act_redo = QAction(ic_redo, "", self)
         self.act_redo.setToolTip("前进：把撤销的恢复回来 (Ctrl+Y / Ctrl+Shift+Z)")
         self.act_redo.triggered.connect(lambda: self.active_panel().redo())
         tb.addAction(self.act_redo)
 
-        self.act_del = QAction("🗑 删除所选", self)
+        self.act_del = QAction("删除", self)
         self.act_del.setToolTip("删除所选标注 (Delete)")
         self.act_del.triggered.connect(lambda: self.active_panel().delete_selected())
         tb.addAction(self.act_del)
@@ -1603,6 +1759,15 @@ class ImageViewerWindow(QMainWindow):
     def set100_active(self):
         self.active_panel().canvas.set_100()
 
+    def rotate_left_active(self):
+        self.active_panel().canvas.rotate_left()
+
+    def rotate_right_active(self):
+        self.active_panel().canvas.rotate_right()
+
+    def mirror_active(self):
+        self.active_panel().canvas.toggle_mirror()
+
     # ── 图片集更新（来自主程序） ──
     def set_images(self, images, current_index=0):
         new_images = list(images or [])
@@ -1622,6 +1787,9 @@ class ImageViewerWindow(QMainWindow):
                     p.annotations_by_image.pop(k, None)
                     p.undo_by_image.pop(k, None)
                     p.redo_by_image.pop(k, None)
+            for k in list(p.orientations_by_image.keys()):
+                if k not in new_set:
+                    p.orientations_by_image.pop(k, None)
             if p.image_path and p.image_path not in new_set:
                 p.image_path = None
         self._images = new_images
@@ -1641,7 +1809,7 @@ class ImageViewerWindow(QMainWindow):
         if not hasattr(self, "status_index"):
             return
         p = self.active_panel()
-        self.update_status(p, p.canvas.image_size(), p.canvas.transform().m11())
+        self.update_status(p, p.canvas.image_size(), p.canvas.zoom())
 
     def update_status(self, panel, image_size, zoom):
         if not hasattr(self, "status_index"):
@@ -1662,7 +1830,8 @@ class ImageViewerWindow(QMainWindow):
         else:
             self.status_res.setText("—")
         self.status_zoom_lbl.setText(f"{zoom * 100:.0f}%")
-        self._zoom_label.setText(f"{zoom * 100:.0f}%")
+        if getattr(self, "_zoom_label", None) is not None:
+            self._zoom_label.setText(f"{zoom * 100:.0f}%")
 
     def update_title(self):
         imgs = self._images
@@ -1686,6 +1855,7 @@ class ImageViewerWindow(QMainWindow):
                 self.statusBar().showMessage("当前没有可截图的图片。", 5000)
                 return
             self._uncheck_tools()
+            self._tool = None  # 截图期间不保留绘制工具，避免退出后误触红框
             self.act_capture.setChecked(True)
             p.canvas.set_mode("capture")
             self.setCursor(Qt.CrossCursor)
@@ -1933,6 +2103,7 @@ class ImageViewerWindow(QMainWindow):
             "QSpinBox::up-button,QSpinBox::down-button{width:14px;background:#3a3a40;}"
         )
         sp.setMaximumWidth(62)
+        sp.setFixedWidth(62)
         sp.valueChanged.connect(callback)
         return sp
 

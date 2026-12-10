@@ -40,6 +40,39 @@ def _to_srgb(img):
     return img
 
 
+def _oriented_size(reader):
+    """返回按 EXIF Orientation 校正后的显示尺寸（宽高可能互换）。
+
+    QImageReader.size() 不受 autoTransform 影响，始终返回原始像素尺寸；
+    这里根据 transformation() 的旋转标记手动交换宽高，保证场景坐标与
+    显示图一致（否则竖拍照片会按横图铺开，看起来像被“掰横”了）。
+    """
+    size = reader.size()
+    if not size.isValid() or size.isEmpty():
+        return size
+    try:
+        tr = reader.transformation()
+        trv = int(getattr(tr, "value", tr))
+    except Exception:
+        trv = 0
+    # TransformationRotate90 = 0x4, Rotate270 = 0x5, MirrorAndRotate90 = 0x6,
+    # FlipAndRotate90 = 0x7 → 这些情况下宽高互换
+    if trv & 0x4:
+        return QSize(size.height(), size.width())
+    return size
+
+
+def _open_reader(path):
+    """创建统一配置的 QImageReader：按 EXIF Orientation 自动摆正。
+
+    之前没有开启 autoTransform，导致手机/相机竖拍照片（像素横向 + EXIF 方向）
+    在查看器里横躺；开启后解码结果与系统资源管理器/Windows 照片一致。
+    """
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    return reader
+
+
 def _file_sig(path):
     """文件签名：mtime_ns + 大小；读取失败返回 None（网络抖动时保留旧缓存）。"""
     try:
@@ -79,7 +112,7 @@ class _DecodeTask(QRunnable):
         return not loader.is_current_prefetch(self.token)
 
     def _read_preview(self):
-        reader = QImageReader(self.path)
+        reader = _open_reader(self.path)
         size = reader.size()
         if not size.isValid() or size.isEmpty():
             return None
@@ -99,7 +132,7 @@ class _DecodeTask(QRunnable):
         return _to_srgb(img)
 
     def _read_full(self):
-        reader = QImageReader(self.path)
+        reader = _open_reader(self.path)
         img = reader.read()
         if img.isNull():
             return None, reader.errorString() or "无法解码图片"
@@ -164,7 +197,7 @@ class ImageLoader(QObject):
             return None
         try:
             reader = QImageReader(path)
-            size = reader.size()
+            size = _oriented_size(reader)
             if size.isValid() and not size.isEmpty():
                 return (size.width(), size.height())
         except Exception:
@@ -279,7 +312,7 @@ class ImageLoader(QObject):
         if pm is not None:
             return pm
         try:
-            reader = QImageReader(path)
+            reader = _open_reader(path)
             img = reader.read()
             if img.isNull():
                 return QPixmap()
