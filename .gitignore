@@ -17,6 +17,9 @@ _verify_temp/
 # 打包临时目录
 _package_staging/
 
+# 发布压缩包
+*.zip
+
 # 系统文件
 Thumbs.db
 desktop.ini

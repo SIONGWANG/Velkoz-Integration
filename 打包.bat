@@ -4,11 +4,11 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 :: ============================================================
-::  开发者工具 — 一键打包 Vel'Koz V1.21.3
-::  生成 Vel'Koz_V1.21.3.zip 发布包
+::  开发者工具 — 一键打包 Vel'Koz V1.24.10
+::  生成 Vel'Koz_V1.24.10.zip 发布包
 :: ============================================================
 
-set "VERSION=1.21.3"
+set "VERSION=1.24.10"
 set "OUTPUT_NAME=Vel'Koz_V%VERSION%"
 set "STAGE_DIR=_package_staging"
 
@@ -29,53 +29,53 @@ mkdir "%STAGE_DIR%\%OUTPUT_NAME%"
 echo [2/4] 复制文件...
 set "TARGET=%STAGE_DIR%\%OUTPUT_NAME%"
 
-:: Python 源码
-copy /y "app.py" "%TARGET%\" >nul
-copy /y "css_styles.py" "%TARGET%\" >nul
-copy /y "data_mixin.py" "%TARGET%\" >nul
-copy /y "settings_mixin.py" "%TARGET%\" >nul
-copy /y "export_mixin.py" "%TARGET%\" >nul
-copy /y "zone_a.py" "%TARGET%\" >nul
-copy /y "zone_b.py" "%TARGET%\" >nul
-copy /y "zone_c.py" "%TARGET%\" >nul
-copy /y "disk_io.py" "%TARGET%\" >nul
-copy /y "utils.py" "%TARGET%\" >nul
-copy /y "export_utils.py" "%TARGET%\" >nul
-copy /y "easter_eggs.py" "%TARGET%\" >nul
+:: Python 源码（顶层全部 .py，避免新增模块漏打）
+copy /y "*.py" "%TARGET%\" >nul
 
 :: viewer 包（ImageDock 悬浮窗，进程内托管）
 xcopy /y /e /i "viewer" "%TARGET%\viewer" >nul
+
+:: 独立图片查看器（截图 / 原图 / 旋转镜像）
+xcopy /y /e /i "image_viewer" "%TARGET%\image_viewer" >nul
+
+:: 插件核心
+xcopy /y /e /i "src" "%TARGET%\src" >nul
 
 :: 配置文件
 copy /y "categories_config.json" "%TARGET%\" >nul
 copy /y "scan_rules.json" "%TARGET%\" >nul
 xcopy /y /e /i "config" "%TARGET%\config" >nul
 
-:: 启动脚本
-copy /y "启动.bat" "%TARGET%\" >nul
-copy /y "setup_embedded_python.bat" "%TARGET%\" >nul
-copy /y "requirements.txt" "%TARGET%\" >nul
+:: 本机运行状态不影响发布包，删除后再打包
+for %%F in (ledger.db ledger.db-journal ledger.db-wal ledger.db-shm projects.json teams.json verifiers.json settings.json) do (
+    if exist "%TARGET%\config\%%F" del /q "%TARGET%\config\%%F"
+)
 
 :: 文档
-copy /y "用户操作手册_v1.3.0.html" "%TARGET%\" >nul
+copy /y "CHANGELOG.md" "%TARGET%\" >nul
+xcopy /y /e /i "docs" "%TARGET%\docs" >nul
+
+:: 启动脚本
+copy /y "启动.bat" "%TARGET%\" >nul
+copy /y "启动_采集质检版.bat" "%TARGET%\" >nul
+copy /y "setup_embedded_python.bat" "%TARGET%\" >nul
+copy /y "requirements.txt" "%TARGET%\" >nul
+copy /y "打包.bat" "%TARGET%\" >nul
 
 :: 内嵌 Python 环境
 echo [3/4] 复制内嵌 Python 环境...
 xcopy /y /e /i "python" "%TARGET%\python" >nul
-:: 删除 pip 缓存以减小体积
-if exist "%TARGET%\python\Scripts" (
-    for %%f in ("%TARGET%\python\Scripts\pip*.exe") do (
-        rem 保留 pip 相关文件
-    )
-)
-if exist "%TARGET%\python\Lib\site-packages\pip" (
-    rem 保留 pip（用户可能需要安装额外依赖）
-)
+:: 删除编译缓存，减小体积并避免携带旧字节码
+for /d /r "%TARGET%" %%D in (__pycache__) do @if exist "%%D" rd /s /q "%%D" 2>nul
 
 :: 打包 ZIP
 echo [4/4] 生成 ZIP 文件...
 if exist "%OUTPUT_NAME%.zip" del "%OUTPUT_NAME%.zip"
-powershell -Command "Compress-Archive -Path '%STAGE_DIR%\*' -DestinationPath '%OUTPUT_NAME%.zip' -Force"
+:: 先用不含单引号的临时名压缩，避免 Vel'Koz 里的 ' 破坏 PowerShell 字符串
+set "ZIP_TMP=%STAGE_DIR%.zip"
+if exist "%ZIP_TMP%" del "%ZIP_TMP%"
+powershell -Command "Compress-Archive -Path '%STAGE_DIR%\*' -DestinationPath '%ZIP_TMP%' -Force"
+if exist "%ZIP_TMP%" move /y "%ZIP_TMP%" "%OUTPUT_NAME%.zip" >nul
 
 :: 清理暂存目录
 rmdir /s /q "%STAGE_DIR%"
