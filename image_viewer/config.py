@@ -23,6 +23,15 @@ DEFAULT_SHORTCUTS = {
     "zoom_out": "-",      # 缩小
     "fit": "0",           # 适应窗口
     "hundred": "1",       # 100%
+    "capture": "S",       # 截图
+    "tool_select": "V",   # 选择工具
+    "tool_arrow": "A",    # 箭头工具
+    "tool_rect": "R",     # 矩形工具
+    "tool_ellipse": "O",  # 椭圆工具
+    "tool_pen": "P",      # 画笔工具
+    "tool_text": "T",     # 文字工具
+    "undo": "Ctrl+Z",     # 撤销
+    "redo": "Ctrl+Y",     # 前进（重做）
     "close": "Esc",       # 关闭 Viewer
 }
 
@@ -63,6 +72,15 @@ SHORTCUT_LABELS = {
     "zoom_out": "缩小",
     "fit": "适应窗口",
     "hundred": "100%",
+    "capture": "截图",
+    "tool_select": "选择工具",
+    "tool_arrow": "箭头工具",
+    "tool_rect": "矩形工具",
+    "tool_ellipse": "椭圆工具",
+    "tool_pen": "画笔工具",
+    "tool_text": "文字工具",
+    "undo": "撤销",
+    "redo": "前进（重做）",
     "close": "关闭",
 }
 

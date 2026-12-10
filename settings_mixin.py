@@ -1565,7 +1565,10 @@ class SettingsMixin:
     def _render_iviewer_shortcuts(self, iv_config):
         """图片查看器快捷键配置面板（复用项目设置系统持久化）"""
         with st.expander("⌨️ 查看器快捷键设置", expanded=False):
-            st.caption("设置图片查看器的快捷键。修改后点「保存」会立即应用到运行中的查看器；重启程序仍有效。")
+            st.caption(
+                "设置图片查看器的快捷键：翻页、缩放、截图、箭头/矩形/椭圆/画笔/文字工具、撤销/前进。"
+                "修改后点「保存」会立即应用到运行中的查看器；重启程序仍有效。"
+            )
             flash = st.session_state.pop('_iv_short_msg', None)
             if flash:
                 st.success(flash)
@@ -1581,7 +1584,7 @@ class SettingsMixin:
                     inputs[k] = r[j].text_input(label, value=cur.get(k, iv_config.DEFAULT_SHORTCUTS[k]),
                                                 key=f"_iv_short_{k}", label_visibility="collapsed")
                     r[j].caption(label)
-            st.caption("支持组合键，如 Ctrl+Z、Shift+A；单键如 Left、Right、0、Esc、+、-。")
+            st.caption("支持组合键，如 Ctrl+Z；单键如 Left、Right、0、Esc、S、R、A、P、T、+、-。")
             save_btn, reset_btn, _ = st.columns([1, 1, 0.2])
             with save_btn:
                 if st.button("💾 保存快捷键", use_container_width=True, key="_iv_short_save"):

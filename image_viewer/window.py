@@ -4,16 +4,18 @@
 本窗口为独立 QMainWindow，运行在 subprocess 中，不依赖主程序 / 现有 viewer/ 的任何 UI 状态。
 """
 import os
+import math
 import time
 
 from PySide6.QtCore import Qt, QRectF, QRect, QSize, QPointF, QPoint, QEvent
 from PySide6.QtGui import (QPixmap, QPainter, QKeySequence, QColor, QBrush, QIcon,
-                           QAction, QPen, QTransform, QFontMetrics)
+                           QAction, QPen, QTransform, QFontMetrics, QPainterPath,
+                           QPolygonF, QFont)
 from PySide6.QtWidgets import (
     QMainWindow, QGraphicsView, QGraphicsScene, QGraphicsPixmapItem,
-    QGraphicsRectItem, QStatusBar, QLabel, QToolBar, QApplication, QStyle,
+    QGraphicsRectItem, QStatusBar, QLabel, QToolBar, QApplication,
     QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QMessageBox, QFileDialog, QInputDialog, QComboBox, QSpinBox,
-    QWidget, QToolButton,
+    QWidget, QToolButton, QSizePolicy,
 )
 
 from . import protocol
@@ -24,7 +26,165 @@ from .annotation import Annotation, TOOL_ARROW, TOOL_RECT, TOOL_ELLIPSE, TOOL_PE
 
 RESOLUTION = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
 
+# 标注工具的中文显示名（状态栏/提示用，避免直接显示英文 key）
+TOOL_LABELS = {
+    "select": "选择",
+    "arrow": "箭头",
+    "rect": "矩形",
+    "ellipse": "椭圆",
+    "pen": "画笔",
+    "text": "文字",
+}
+
 _UNSET = object()
+
+
+# ── 工具栏图标：全部用 QPainter 现画，避免依赖主题图标（主题图标常常语义不对）──
+def _icon_pen(p, color="#e8e8e8", width=2.0, dashed=False):
+    pen = QPen(QColor(color), width)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    if dashed:
+        pen.setDashPattern([2.2, 2.0])
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+
+
+def _icon_head(p, tip, dx, dy, size=5.0):
+    """在 tip 处按 (dx, dy) 方向画一个箭头头部。"""
+    ang = math.atan2(dy, dx)
+    for a in (ang + 2.45, ang - 2.45):
+        p.drawLine(tip, QPointF(tip.x() + math.cos(a) * size,
+                                tip.y() + math.sin(a) * size))
+
+
+def _draw_icon(p, kind):
+    """在 24×24 的逻辑坐标里绘制图标。"""
+    _icon_pen(p)
+    if kind == "undo":
+        path = QPainterPath(QPointF(19, 18))
+        path.cubicTo(20.5, 9, 12, 4.5, 6, 8.5)
+        p.drawPath(path)
+        _icon_head(p, QPointF(6, 8.5), -6, 3.5, 5.2)
+    elif kind == "redo":
+        path = QPainterPath(QPointF(5, 18))
+        path.cubicTo(3.5, 9, 12, 4.5, 18, 8.5)
+        p.drawPath(path)
+        _icon_head(p, QPointF(18, 8.5), 6, 3.5, 5.2)
+    elif kind == "select":
+        p.setBrush(QColor("#e8e8e8"))
+        p.drawPolygon(QPolygonF([
+            QPointF(6, 4), QPointF(18, 12), QPointF(12.8, 13.2),
+            QPointF(15.6, 19.4), QPointF(13.2, 20.6), QPointF(10.4, 14.3),
+            QPointF(6, 18),
+        ]))
+    elif kind == "arrow":
+        p.drawLine(QPointF(5, 19), QPointF(17.5, 6.5))
+        _icon_head(p, QPointF(17.5, 6.5), 12.5, -12.5, 6.0)
+    elif kind == "rect":
+        p.drawRoundedRect(QRectF(4, 5.5, 16, 13), 1.5, 1.5)
+    elif kind == "ellipse":
+        p.drawEllipse(QRectF(4, 5.5, 16, 13))
+    elif kind == "pen":
+        p.setBrush(QColor("#e8e8e8"))
+        p.drawPolygon(QPolygonF([
+            QPointF(5, 19), QPointF(6.4, 14.6), QPointF(16.2, 4.8),
+            QPointF(19.2, 7.8), QPointF(9.4, 17.6),
+        ]))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(14.8, 6.2), QPointF(17.8, 9.2))
+    elif kind == "text":
+        # 用笔画 T，避免不同系统字体差异
+        p.drawLine(QPointF(5, 5.5), QPointF(19, 5.5))
+        p.drawLine(QPointF(12, 5.5), QPointF(12, 19))
+    elif kind == "capture":
+        p.drawRoundedRect(QRectF(3.5, 7, 17, 12), 2, 2)
+        p.drawEllipse(QRectF(8.7, 10.2, 6.6, 6.6))
+        p.drawLine(QPointF(7.5, 7), QPointF(9.0, 4.5))
+        p.drawLine(QPointF(9.0, 4.5), QPointF(12.0, 4.5))
+        p.drawLine(QPointF(12.0, 4.5), QPointF(13.2, 7))
+    elif kind == "fit":
+        for x, y, sx, sy in ((4, 4, 1, 1), (20, 4, -1, 1), (4, 20, 1, -1), (20, 20, -1, -1)):
+            p.drawLine(QPointF(x, y), QPointF(x + 5 * sx, y))
+            p.drawLine(QPointF(x, y), QPointF(x, y + 5 * sy))
+        p.drawRect(QRectF(9, 9, 6, 6))
+    elif kind == "oneone":
+        # 用字体画 “1:1”，比细线更清楚
+        f = QFont("Segoe UI", 11)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor("#e8e8e8"))
+        p.drawText(QRectF(0, 0, 24, 24), Qt.AlignCenter, "1:1")
+    elif kind in ("zoom_in", "zoom_out"):
+        p.drawEllipse(QRectF(4, 4, 12, 12))
+        p.drawLine(QPointF(15, 15), QPointF(20, 20))
+        p.drawLine(QPointF(7.2, 10), QPointF(12.8, 10))
+        if kind == "zoom_in":
+            p.drawLine(QPointF(10, 7.2), QPointF(10, 12.8))
+    elif kind in ("rot_left", "rot_right"):
+        rect = QRectF(4.5, 4.5, 15, 15)
+        if kind == "rot_left":
+            p.drawArc(rect, 40 * 16, 270 * 16)
+            _icon_head(p, QPointF(4.8, 12.0), -1.2, -7.0, 5.0)
+        else:
+            p.drawArc(rect, 140 * 16, -270 * 16)
+            _icon_head(p, QPointF(19.2, 12.0), 1.2, -7.0, 5.0)
+    elif kind == "mirror":
+        _icon_pen(p, "#e8e8e8", 1.6, dashed=True)
+        p.drawLine(QPointF(12, 3), QPointF(12, 21))
+        _icon_pen(p, "#e8e8e8", 1.8)
+        p.setBrush(QColor("#e8e8e8"))
+        p.drawPolygon(QPolygonF([QPointF(9.6, 6.5), QPointF(4.5, 12), QPointF(9.6, 17.5)]))
+        p.drawPolygon(QPolygonF([QPointF(14.4, 6.5), QPointF(19.5, 12), QPointF(14.4, 17.5)]))
+    elif kind == "lock":
+        p.drawRoundedRect(QRectF(6, 10.5, 12, 9), 1.6, 1.6)
+        p.drawArc(QRectF(8, 4.5, 8, 9), 0, 180 * 16)
+        p.setBrush(QColor("#e8e8e8"))
+        p.drawEllipse(QRectF(10.6, 13.4, 2.8, 3.6))
+    elif kind == "sync":
+        p.drawArc(QRectF(4, 4, 16, 16), 30 * 16, 150 * 16)
+        _icon_head(p, QPointF(18.9, 8.0), 4.5, -1.2, 5.0)
+        p.drawArc(QRectF(4, 4, 16, 16), 210 * 16, 150 * 16)
+        _icon_head(p, QPointF(5.1, 16.0), -4.5, 1.2, 5.0)
+    elif kind == "dual":
+        p.drawRoundedRect(QRectF(3, 5, 8, 14), 1.2, 1.2)
+        p.drawRoundedRect(QRectF(13, 5, 8, 14), 1.2, 1.2)
+    elif kind == "delete":
+        p.drawLine(QPointF(4.5, 7), QPointF(19.5, 7))
+        p.drawLine(QPointF(9, 4.2), QPointF(15, 4.2))
+        p.drawLine(QPointF(9, 4.2), QPointF(8.6, 7))
+        p.drawLine(QPointF(15, 4.2), QPointF(15.4, 7))
+        path = QPainterPath(QPointF(6.4, 8.2))
+        path.lineTo(7.2, 20)
+        path.lineTo(16.8, 20)
+        path.lineTo(17.6, 8.2)
+        p.drawPath(path)
+        p.drawLine(QPointF(10, 11), QPointF(10.4, 17))
+        p.drawLine(QPointF(14, 11), QPointF(13.6, 17))
+    elif kind == "close":
+        p.drawLine(QPointF(6, 6), QPointF(18, 18))
+        p.drawLine(QPointF(18, 6), QPointF(6, 18))
+    elif kind == "prev":
+        p.drawLine(QPointF(16, 4), QPointF(8, 12))
+        p.drawLine(QPointF(8, 12), QPointF(16, 20))
+    elif kind == "next":
+        p.drawLine(QPointF(8, 4), QPointF(16, 12))
+        p.drawLine(QPointF(16, 12), QPointF(8, 20))
+
+
+def _make_icon(kind, color="#e8e8e8"):
+    """生成 24×24 逻辑尺寸、4 倍超采样的 QIcon（高分屏不发虚）。"""
+    dpr = 4
+    pm = QPixmap(24 * dpr, 24 * dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(dpr, dpr)
+    p.setPen(QPen(QColor(color), 2.0))
+    _draw_icon(p, kind)
+    p.end()
+    pm.setDevicePixelRatio(dpr)
+    return QIcon(pm)
 
 
 class ViewState:
@@ -1428,15 +1588,21 @@ class ImageViewerWindow(QMainWindow):
 
     # ── 快捷键 ──
     def _action_map(self):
-        return {
+        mapping = {
             "prev": self.act_prev,
             "next": self.act_next,
             "zoom_in": self.act_zoomin,
             "zoom_out": self.act_zoomout,
             "fit": self.act_fit,
             "hundred": self.act_100,
+            "capture": self.act_capture,
+            "undo": self.act_undo,
+            "redo": self.act_redo,
             "close": self.act_quit,
         }
+        for key, act in getattr(self, "_tool_actions", {}).items():
+            mapping[f"tool_{key}"] = act
+        return mapping
 
     def _apply_shortcuts(self):
         """把配置的快捷键覆盖式绑定到对应 action。
@@ -1457,14 +1623,21 @@ class ImageViewerWindow(QMainWindow):
             if canon:
                 seen[canon] = key
             try:
-                act.setShortcut(QKeySequence(seq) if seq else QKeySequence())
+                if seq:
+                    seqs = [QKeySequence(seq)]
+                    # 放大默认同时接受 + 与 =（不同键盘布局下 Shift 状态不同）
+                    if key == "zoom_in" and seq in ("+", "="):
+                        seqs.append(QKeySequence("=" if seq == "+" else "+"))
+                    act.setShortcuts(seqs)
+                else:
+                    act.setShortcut(QKeySequence())
             except Exception:
                 pass
             try:
-                base = act.text().split(" (")[0].strip()
+                # 优先保留按钮原有的说明文字（如「画矩形」），只追加/更新快捷键
+                base = (act.toolTip() or "").split(" (")[0].strip()
                 if not base:
-                    # 图标按钮没有文字，沿用已有 tooltip 的说明部分
-                    base = act.toolTip().split(" (")[0].strip()
+                    base = act.text().split(" (")[0].strip()
                 if base:
                     act.setToolTip(f"{base} ({seq})" if seq else base)
             except Exception:
@@ -1479,19 +1652,21 @@ class ImageViewerWindow(QMainWindow):
 
     # ── UI 构建 ──
     def _build_toolbar(self):
-        # 单行紧凑工具栏：查看 + 旋转/镜像 + 标注全部放在最顶部一排，
-        # 避免按钮被挤进“»”折叠菜单或落到第二排。
-        tb = self._mk_toolbar("查看")
+        # 单行工具栏：左侧查看/缩放/方向/布局，右侧截图、标注、撤销重做。
+        # 按钮统一「图标在上、文字在下」，扩大点击面积，又不会挤到第二排。
+        tb = self._mk_toolbar("查看与标注")
         self._build_toolbar_nav(tb)
-        tb.addSeparator()
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(spacer)
         self._build_toolbar_annot(tb)
-        self._compact_toolbar_buttons(tb)
+        self._style_toolbar_buttons(tb)
 
-    def _compact_toolbar_buttons(self, tb):
-        """按文字实际宽度收紧按钮，保证所有按钮在一行内全部可见。
+    def _style_toolbar_buttons(self, tb):
+        """统一按钮尺寸：图标 22px、按钮高 46px；文字按钮按实际字宽定宽。
 
-        Qt 默认给 QToolButton 预留了图标+样式边距，中文两字按钮会宽到 60px+；
-        这里统一改成紧凑宽度（图标按钮只留图标），避免工具栏溢出到“»”菜单。
+        这样「截图 / 箭头 / 矩形 / 画笔」等常用按钮明显变大、更好点，
+        同时仍能在一行内全部显示（不会出现 » 折叠菜单）。
         """
         for act in tb.actions():
             if act.isSeparator():
@@ -1500,44 +1675,52 @@ class ImageViewerWindow(QMainWindow):
             if not isinstance(w, QToolButton):
                 continue
             w.ensurePolished()
+            w.setMinimumHeight(46)
             if not act.text():
                 w.setToolButtonStyle(Qt.ToolButtonIconOnly)
-                w.setFixedWidth(28)
+                w.setIconSize(QSize(22, 22))
+                w.setFixedWidth(34)
                 continue
-            # 纯文字按钮不再预留图标空间
-            w.setIconSize(QSize(0, 0))
+            has_icon = not act.icon().isNull()
+            if has_icon:
+                w.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+                w.setIconSize(QSize(22, 22))
+            else:
+                w.setToolButtonStyle(Qt.ToolButtonTextOnly)
             fm = QFontMetrics(w.font())
-            w.setFixedWidth(max(30, fm.horizontalAdvance(act.text()) + 14))
+            width = max(36, fm.horizontalAdvance(act.text()) + 12)
+            if act is self.act_capture:
+                width = max(width, 52)
+            w.setFixedWidth(width)
 
     def _mk_toolbar(self, name):
         tb = QToolBar(name)
         tb.setMovable(False)
         tb.setFloatable(False)
-        tb.setIconSize(QSize(16, 16))
-        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        tb.setIconSize(QSize(22, 22))
+        tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         tb.setStyleSheet(
-            "QToolBar{padding:1px 4px;spacing:1px;}"
-            "QToolButton{font-size:12px;padding:3px 6px;margin:0;}"
-            "QToolButton:checked{background:#4f46e5;color:#ffffff;border-radius:4px;}"
+            "QToolBar{background:#2b2b2d;border:none;padding:4px 4px;spacing:0px;"
+            "border-bottom:1px solid #3a3a40;}"
+            "QToolBar::separator{background:#4a4a50;width:1px;margin:8px 3px;}"
+            "QToolButton{color:#e8e8e8;background:transparent;border:1px solid transparent;"
+            "border-radius:6px;padding:2px 4px;font-size:12px;}"
+            "QToolButton:hover{background:rgba(99,102,241,0.22);}"
+            "QToolButton:pressed{background:rgba(99,102,241,0.42);}"
+            "QToolButton:checked{background:#4f46e5;color:#ffffff;}"
         )
         self.addToolBar(tb)
         return tb
 
     def _build_toolbar_nav(self, tb):
-        style = self.style()
-        ic_prev = style.standardIcon(QStyle.SP_ArrowLeft)
-        ic_next = style.standardIcon(QStyle.SP_ArrowRight)
-        ic_zoomin = style.standardIcon(QStyle.SP_TitleBarMaxButton)
-        ic_zoomout = style.standardIcon(QStyle.SP_TitleBarMinButton)
-
-        # 图标按钮只显示图标 + 悬停提示，节省顶部空间
-        self.act_prev = QAction(ic_prev, "", self)
+        # ── 左侧：翻页 / 缩放 / 方向 / 视图开关 ──
+        self.act_prev = QAction(_make_icon("prev"), "", self)
         self.act_prev.setToolTip("上一张 (Left)")
         self.act_prev.setShortcut("Left")
         self.act_prev.triggered.connect(self.goto_prev)
         tb.addAction(self.act_prev)
 
-        self.act_next = QAction(ic_next, "", self)
+        self.act_next = QAction(_make_icon("next"), "", self)
         self.act_next.setToolTip("下一张 (Right)")
         self.act_next.setShortcut("Right")
         self.act_next.triggered.connect(self.goto_next)
@@ -1545,7 +1728,7 @@ class ImageViewerWindow(QMainWindow):
 
         tb.addSeparator()
 
-        self.act_zoomout = QAction(ic_zoomout, "", self)
+        self.act_zoomout = QAction(_make_icon("zoom_out"), "", self)
         self.act_zoomout.setToolTip("缩小 (-)")
         self.act_zoomout.setShortcut("-")
         self.act_zoomout.triggered.connect(self.zoom_out)
@@ -1554,21 +1737,19 @@ class ImageViewerWindow(QMainWindow):
         # 缩放百分比只在状态栏显示，顶部工具栏不再重复占位
         self._zoom_label = None
 
-        self.act_zoomin = QAction(ic_zoomin, "", self)
+        self.act_zoomin = QAction(_make_icon("zoom_in"), "", self)
         self.act_zoomin.setToolTip("放大 (+ / =)")
         self.act_zoomin.setShortcut("=")
         self.act_zoomin.triggered.connect(self.zoom_in)
         tb.addAction(self.act_zoomin)
 
-        tb.addSeparator()
-
-        self.act_fit = QAction("适应", self)
+        self.act_fit = QAction(_make_icon("fit"), "适应", self)
         self.act_fit.setToolTip("适应窗口 (0)")
         self.act_fit.setShortcut("0")
         self.act_fit.triggered.connect(self.fit_active)
         tb.addAction(self.act_fit)
 
-        self.act_100 = QAction("1:1", self)
+        self.act_100 = QAction(_make_icon("oneone"), "", self)
         self.act_100.setToolTip("实际大小 (1)")
         self.act_100.setShortcut("1")
         self.act_100.triggered.connect(self.set100_active)
@@ -1577,17 +1758,17 @@ class ImageViewerWindow(QMainWindow):
         tb.addSeparator()
 
         # 旋转 / 镜像：只改变查看方向，不写回原图
-        self.act_rot_left = QAction("左旋", self)
+        self.act_rot_left = QAction(_make_icon("rot_left"), "左旋", self)
         self.act_rot_left.setToolTip("左旋转 90°（仅显示，不修改原图）")
         self.act_rot_left.triggered.connect(self.rotate_left_active)
         tb.addAction(self.act_rot_left)
 
-        self.act_rot_right = QAction("右旋", self)
+        self.act_rot_right = QAction(_make_icon("rot_right"), "右旋", self)
         self.act_rot_right.setToolTip("右旋转 90°（仅显示，不修改原图）")
         self.act_rot_right.triggered.connect(self.rotate_right_active)
         tb.addAction(self.act_rot_right)
 
-        self.act_mirror = QAction("镜像", self)
+        self.act_mirror = QAction(_make_icon("mirror"), "镜像", self)
         self.act_mirror.setToolTip("水平镜像当前画面（再次点击恢复；仅显示，不修改原图）")
         self.act_mirror.triggered.connect(self.mirror_active)
         tb.addAction(self.act_mirror)
@@ -1595,7 +1776,7 @@ class ImageViewerWindow(QMainWindow):
         tb.addSeparator()
 
         # 锁定视图：切换图片 / 面板时保持当前缩放区域（再次点按解锁）
-        self.act_lock = QAction("锁定", self)
+        self.act_lock = QAction(_make_icon("lock"), "锁定", self)
         self.act_lock.setToolTip(
             "锁定视图：切换图片/面板时保持当前缩放区域与缩放倍数；再次点按解除")
         self.act_lock.setCheckable(True)
@@ -1604,7 +1785,7 @@ class ImageViewerWindow(QMainWindow):
         tb.addAction(self.act_lock)
 
         # 左右缩放同步：开启后缩放/平移同时作用到两侧（默认关闭，各看各的）
-        self.act_sync_zoom = QAction("同步", self)
+        self.act_sync_zoom = QAction(_make_icon("sync"), "同步", self)
         self.act_sync_zoom.setToolTip(
             "同步缩放：开启后放大/缩小/平移同时作用于左右两图；关闭时两侧各自独立，互不跳动")
         self.act_sync_zoom.setCheckable(True)
@@ -1612,19 +1793,16 @@ class ImageViewerWindow(QMainWindow):
         self.act_sync_zoom.toggled.connect(self._on_sync_zoom_toggled)
         tb.addAction(self.act_sync_zoom)
 
-        tb.addSeparator()
-
         # 单图 / 双图并排切换
-        self.act_dual = QAction("双图", self)
+        self.act_dual = QAction(_make_icon("dual"), "双图", self)
         self.act_dual.setToolTip("单图 / 双图并排（左右独立缩放、标注、截图）")
         self.act_dual.setCheckable(True)
         self.act_dual.toggled.connect(self._on_dual_toggled)
         tb.addAction(self.act_dual)
 
-        tb.addSeparator()
-
-        # 截图：框选原图区域 -> 从原图裁剪
-        self.act_capture = QAction("截图", self)
+    def _build_toolbar_annot(self, tb):
+        # ── 右侧：截图 + 标注工具 + 样式 + 撤销/重做 ──
+        self.act_capture = QAction(_make_icon("capture"), "截图", self)
         self.act_capture.setToolTip("截图：框选活动面板区域，从原图裁剪（不从屏幕截图）")
         self.act_capture.setCheckable(True)
         self.act_capture.toggled.connect(self._on_capture_toggle)
@@ -1632,13 +1810,6 @@ class ImageViewerWindow(QMainWindow):
 
         tb.addSeparator()
 
-        self.act_quit = QAction("✕", self)
-        self.act_quit.setShortcut("Esc")
-        self.act_quit.setToolTip("关闭 (Esc)")
-        self.act_quit.triggered.connect(self.close)
-        tb.addAction(self.act_quit)
-
-    def _build_toolbar_annot(self, tb):
         # ── 标注工具 ──
         self._tool_actions = {}
         tools = [
@@ -1650,7 +1821,7 @@ class ImageViewerWindow(QMainWindow):
             ("text", "文字", "添加文字"),
         ]
         for key, label, tip in tools:
-            act = QAction(label, self)
+            act = QAction(_make_icon(key), label, self)
             act.setCheckable(True)
             act.setToolTip(tip)
             act.triggered.connect(lambda _=False, k=key: self.set_tool(k))
@@ -1676,24 +1847,29 @@ class ImageViewerWindow(QMainWindow):
 
         tb.addSeparator()
 
-        # 撤销 / 前进（撤消的反向：撤销后点"前进"把内容找回来）
-        style = self.style()
-        ic_undo = style.standardIcon(QStyle.SP_MediaSeekBackward)
-        ic_redo = style.standardIcon(QStyle.SP_MediaSeekForward)
-        self.act_undo = QAction(ic_undo, "", self)
+        # 撤销 / 前进（标准弧形箭头 + 文字，语义明确）
+        self.act_undo = QAction(_make_icon("undo"), "撤销", self)
         self.act_undo.setToolTip("撤销 (Ctrl+Z)")
         self.act_undo.triggered.connect(lambda: self.active_panel().undo())
         tb.addAction(self.act_undo)
 
-        self.act_redo = QAction(ic_redo, "", self)
+        self.act_redo = QAction(_make_icon("redo"), "前进", self)
         self.act_redo.setToolTip("前进：把撤销的恢复回来 (Ctrl+Y / Ctrl+Shift+Z)")
         self.act_redo.triggered.connect(lambda: self.active_panel().redo())
         tb.addAction(self.act_redo)
 
-        self.act_del = QAction("删除", self)
+        self.act_del = QAction(_make_icon("delete"), "删除", self)
         self.act_del.setToolTip("删除所选标注 (Delete)")
         self.act_del.triggered.connect(lambda: self.active_panel().delete_selected())
         tb.addAction(self.act_del)
+
+        tb.addSeparator()
+
+        self.act_quit = QAction(_make_icon("close"), "", self)
+        self.act_quit.setShortcut("Esc")
+        self.act_quit.setToolTip("关闭 (Esc)")
+        self.act_quit.triggered.connect(self.close)
+        tb.addAction(self.act_quit)
 
     def _build_statusbar(self):
         status = QStatusBar()
@@ -2071,7 +2247,7 @@ class ImageViewerWindow(QMainWindow):
             p.canvas.set_mode("select")
         else:
             p.canvas.set_mode("draw")
-        self.statusBar().showMessage(f"当前工具：{tool}", 3000)
+        self.statusBar().showMessage(f"当前工具：{TOOL_LABELS.get(tool, tool)}", 3000)
 
     def _uncheck_tools(self):
         for act in self._tool_actions.values():
@@ -2086,6 +2262,7 @@ class ImageViewerWindow(QMainWindow):
         )
         combo.addItems(["红色", "橙色", "黄色", "绿色", "蓝色", "紫色", "白色", "黑色"])
         combo.setCurrentIndex(0)
+        combo.setFixedSize(60, 30)
         combo.currentIndexChanged.connect(self._on_color_changed)
         return combo
 
@@ -2102,8 +2279,8 @@ class ImageViewerWindow(QMainWindow):
             "QSpinBox{background:#2b2b2d;color:#e8e8e8;border-radius:5px;padding:2px 6px;}"
             "QSpinBox::up-button,QSpinBox::down-button{width:14px;background:#3a3a40;}"
         )
-        sp.setMaximumWidth(62)
-        sp.setFixedWidth(62)
+        sp.setMaximumWidth(58)
+        sp.setFixedSize(58, 30)
         sp.valueChanged.connect(callback)
         return sp
 

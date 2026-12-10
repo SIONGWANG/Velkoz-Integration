@@ -4,11 +4,11 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 :: ============================================================
-::  开发者工具 — 一键打包 Vel'Koz V1.24.10
-::  生成 Vel'Koz_V1.24.10.zip 发布包
+::  开发者工具 — 一键打包 Vel'Koz V1.24.11
+::  生成 Vel'Koz_V1.24.11.zip 发布包
 :: ============================================================
 
-set "VERSION=1.24.10"
+set "VERSION=1.24.11"
 set "OUTPUT_NAME=Vel'Koz_V%VERSION%"
 set "STAGE_DIR=_package_staging"
 
