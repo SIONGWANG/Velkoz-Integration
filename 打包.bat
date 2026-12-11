@@ -4,11 +4,11 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 :: ============================================================
-::  开发者工具 — 一键打包 Vel'Koz V1.24.11
-::  生成 Vel'Koz_V1.24.11.zip 发布包
+::  开发者工具 — 一键打包 Vel'Koz V1.24.12
+::  生成 Vel'Koz_V1.24.12.zip 发布包
 :: ============================================================
 
-set "VERSION=1.24.11"
+set "VERSION=1.24.12"
 set "OUTPUT_NAME=Vel'Koz_V%VERSION%"
 set "STAGE_DIR=_package_staging"
 
@@ -59,6 +59,7 @@ xcopy /y /e /i "docs" "%TARGET%\docs" >nul
 copy /y "启动.bat" "%TARGET%\" >nul
 copy /y "启动_采集质检版.bat" "%TARGET%\" >nul
 copy /y "setup_embedded_python.bat" "%TARGET%\" >nul
+copy /y "修复网络限流.bat" "%TARGET%\" >nul
 copy /y "requirements.txt" "%TARGET%\" >nul
 copy /y "打包.bat" "%TARGET%\" >nul
 
